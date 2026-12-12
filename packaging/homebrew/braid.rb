@@ -14,7 +14,7 @@ cask "braid" do
     strategy :github_latest
   end
 
-  depends_on macos: ">= :big_sur"
+  depends_on macos: :big_sur
 
   app "Braid.app"
   binary "#{appdir}/Braid.app/Contents/MacOS/braid"
