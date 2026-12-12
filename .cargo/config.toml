@@ -1,0 +1,4 @@
+# Link the Microsoft C runtime into braid.exe so Windows needs no Visual C++ Redistributable
+# (without this, a clean PC fails with "VCRUNTIME140.dll was not found").
+[target.'cfg(all(windows, target_env = "msvc"))']
+rustflags = ["-C", "target-feature=+crt-static"]
