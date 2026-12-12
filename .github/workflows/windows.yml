@@ -1,0 +1,36 @@
+name: windows-build
+
+# Builds the Windows installers and keeps them as a downloadable build artifact.
+# Nothing is published: run it from the Actions tab and download the result.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, windows-11-arm]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install Inno Setup
+        shell: pwsh
+        run: |
+          if (-not (Get-Command iscc -ErrorAction SilentlyContinue)) { choco install innosetup -y --no-progress }
+          $dir = "${env:ProgramFiles(x86)}\Inno Setup 6"
+          if (Test-Path $dir) { $dir | Out-File -Append -Encoding utf8 $env:GITHUB_PATH }
+      - shell: pwsh
+        run: ./scripts/package-windows.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: braid-${{ matrix.os }}
+          path: |
+            dist/*.zip
+            dist/*-setup.exe
+          retention-days: 14

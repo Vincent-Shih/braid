@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Braid — a fast, native Git client</title>
+<meta name="description" content="Braid is a fast, native Git client with a colour-coded commit graph, in-app merge conflict resolution, tabs and SSH remotes. Built with Rust and GPUI.">
+<link rel="icon" href="favicon.ico">
+<style>
+  :root {
+    --bg: #14161b; --panel: #1b1e25; --panel2: #232733; --border: #2f3440;
+    --text: #e3e6ec; --dim: #9aa3b5; --faint: #667085;
+    --accent: #4f8cff; --orange: #ff8a3d; --green: #5fd08a;
+    --mono: ui-monospace, "SF Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace;
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+    font: 16px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans", Helvetica, Arial, sans-serif; }
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  .wrap { max-width: 980px; margin: 0 auto; padding: 0 24px; }
+  nav { display: flex; align-items: center; gap: 20px; padding: 18px 0; }
+  nav .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 18px; color: var(--text); }
+  nav .brand img { width: 28px; height: 28px; }
+  nav .sp { flex: 1; }
+  nav a.l { color: var(--dim); font-size: 14px; }
+  .hero { text-align: center; padding: 56px 0 28px; }
+  .hero img.logo { width: 112px; height: 112px; }
+  h1 { font-size: clamp(34px, 6vw, 54px); line-height: 1.1; margin: 18px 0 12px; letter-spacing: -0.02em; }
+  h1 span { background: linear-gradient(90deg, var(--accent), var(--orange) 55%, var(--green));
+    -webkit-background-clip: text; background-clip: text; color: transparent; }
+  .tag { color: var(--dim); font-size: 19px; max-width: 640px; margin: 0 auto; }
+  .cta { margin: 32px 0 10px; display: flex; gap: 12px; justify-content: center; flex-wrap: wrap; }
+  .btn { display: inline-flex; align-items: center; gap: 8px; padding: 13px 26px; border-radius: 10px;
+    font-weight: 600; font-size: 16px; border: 1px solid var(--border); background: var(--panel2); color: var(--text); }
+  .btn:hover { text-decoration: none; filter: brightness(1.12); }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .meta { color: var(--faint); font-size: 13px; min-height: 20px; }
+  .shot { margin: 40px auto 0; border: 1px solid var(--border); border-radius: 12px; overflow: hidden;
+    box-shadow: 0 24px 70px rgba(0,0,0,.55); background: var(--panel); }
+  .shot img { display: block; width: 100%; height: auto; }
+  section { padding: 56px 0 8px; }
+  h2 { font-size: 28px; margin: 0 0 8px; letter-spacing: -0.01em; }
+  .sub { color: var(--dim); margin: 0 0 26px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(270px, 1fr)); gap: 14px; }
+  .card { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 18px 20px; }
+  .card h3 { margin: 0 0 6px; font-size: 16px; }
+  .card p { margin: 0; color: var(--dim); font-size: 14.5px; }
+  table { width: 100%; border-collapse: collapse; background: var(--panel); border: 1px solid var(--border);
+    border-radius: 12px; overflow: hidden; font-size: 15px; }
+  th, td { text-align: left; padding: 12px 16px; border-bottom: 1px solid var(--border); vertical-align: top; }
+  tr:last-child td { border-bottom: 0; }
+  th { color: var(--dim); font-weight: 600; font-size: 13px; text-transform: uppercase; letter-spacing: .05em; background: var(--panel2); }
+  td .files { display: flex; gap: 8px; flex-wrap: wrap; }
+  td .files a { padding: 3px 10px; border: 1px solid var(--border); border-radius: 999px; font-size: 13.5px; background: var(--panel2); }
+  td small { color: var(--faint); display: block; }
+  pre { background: #0f1115; border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; overflow-x: auto;
+    font: 13.5px/1.55 var(--mono); color: #d7dbe5; margin: 10px 0 18px; }
+  code { font-family: var(--mono); font-size: .92em; background: var(--panel2); padding: 1px 6px; border-radius: 5px; }
+  pre code { background: none; padding: 0; }
+  .tabs { display: flex; gap: 6px; margin-bottom: 4px; flex-wrap: wrap; }
+  .tabs button { background: var(--panel); border: 1px solid var(--border); color: var(--dim); padding: 7px 16px;
+    border-radius: 8px; cursor: pointer; font: inherit; font-size: 14px; }
+  .tabs button[aria-selected="true"] { background: var(--panel2); color: var(--text); border-color: var(--accent); }
+  .panel[hidden] { display: none; }
+  footer { margin-top: 70px; padding: 26px 0 50px; border-top: 1px solid var(--border); color: var(--faint); font-size: 14px;
+    display: flex; gap: 18px; flex-wrap: wrap; }
+  footer .sp { flex: 1; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <nav>
+    <a class="brand" href="#"><img src="img/icon.png" alt="">Braid</a>
+    <span class="sp"></span>
+    <a class="l" href="#download">Download</a>
+    <a class="l" href="#install">Install</a>
+    <a class="l" id="gh" href="https://github.com/Vincent-Shih/braid">GitHub</a>
+  </nav>
+
+  <header class="hero">
+    <img class="logo" src="img/icon.png" alt="Braid logo">
+    <h1>Your history, <span>beautifully braided.</span></h1>
+    <p class="tag">A fast, native Git client with a colour-coded commit graph, in-app merge conflict resolution,
+      tabs and SSH remotes. Built with Rust and GPUI.</p>
+    <div class="cta">
+      <a class="btn primary" id="primary" href="https://github.com/Vincent-Shih/braid/releases/latest">Download</a>
+      <a class="btn" href="#install">Install guide</a>
+    </div>
+    <div class="meta" id="meta">macOS · Windows · Linux — Intel/x86-64 and ARM</div>
+    <div class="shot"><img src="img/hero.png" alt="Braid showing a commit graph with branches and a diff"></div>
+  </header>
+
+  <section>
+    <h2>Why Braid</h2>
+    <p class="sub">Everything you do in Git every day, without leaving a single window.</p>
+    <div class="grid">
+      <div class="card"><h3>A graph you can read</h3><p>Colour-coded lanes, smooth merge curves and glass-style branch, remote and tag badges. Trunk stays put; side branches join where they really do.</p></div>
+      <div class="card"><h3>Resolve conflicts in the app</h3><p>Ours and theirs side by side. Accept either side, both, or hand-edit, then stage with one click and continue the merge or rebase.</p></div>
+      <div class="card"><h3>SSH remotes, done right</h3><p>Pick a host from your SSH config, type to filter, enter a password if needed and browse remote folders — then work on the repository as if it were local.</p></div>
+      <div class="card"><h3>Many repos, one window</h3><p>Open local and remote repositories side by side in tabs. Your tabs come back the next time you start.</p></div>
+      <div class="card"><h3>Fast and native</h3><p>Written in Rust and drawn on the GPU with GPUI. Small download, quick startup, modest memory use.</p></div>
+      <div class="card"><h3>Uses your own Git</h3><p>Braid drives the <code>git</code> you already have installed, so behaviour, hooks and config match your terminal exactly.</p></div>
+    </div>
+  </section>
+
+  <section id="download">
+    <h2>Download</h2>
+    <p class="sub" id="ver">Latest release</p>
+    <table>
+      <thead><tr><th>Platform</th><th>Downloads</th></tr></thead>
+      <tbody id="rows">
+        <tr><td colspan="2" style="color:var(--dim)">Loading the latest release… If this does not load, get the files from the <a href="https://github.com/Vincent-Shih/braid/releases/latest">releases page</a>.</td></tr>
+      </tbody>
+    </table>
+    <p class="meta" style="margin-top:10px">Every release ships a <code>SHA256SUMS</code> file. Builds are not code-signed yet — see the install notes below.</p>
+  </section>
+
+  <section id="install">
+    <h2>Install</h2>
+    <p class="sub">Requires <code>git</code> on your PATH. Remote repositories also need an OpenSSH client.</p>
+    <div class="tabs" role="tablist">
+      <button role="tab" aria-selected="true" data-tab="mac">macOS</button>
+      <button role="tab" aria-selected="false" data-tab="win">Windows</button>
+      <button role="tab" aria-selected="false" data-tab="linux">Linux</button>
+    </div>
+    <div class="panel" id="p-mac">
+      <p>macOS 11 or later, Apple Silicon and Intel. Open the <code>.dmg</code> and drag <b>Braid</b> to Applications — or use the script:</p>
+      <pre><code>curl -fsSL https://raw.githubusercontent.com/Vincent-Shih/braid/main/install.sh | sh</code></pre>
+      <p>The app is signed with a Developer ID and notarized by Apple, so it opens normally.</p>
+    </div>
+    <div class="panel" id="p-win" hidden>
+      <p>Windows 10 or 11, x64 and ARM64. Run <code>Braid-…-setup.exe</code>, or unzip the portable <code>.zip</code> and start <code>braid.exe</code>.</p>
+      <p>If SmartScreen warns about an unknown publisher, choose <b>More info → Run anyway</b>.</p>
+    </div>
+    <div class="panel" id="p-linux" hidden>
+      <p>x86-64 and ARM64 with a Vulkan-capable GPU driver, on X11 or Wayland.</p>
+      <pre><code># Debian / Ubuntu
+sudo apt install ./braid_&lt;version&gt;_amd64.deb      # or _arm64.deb
+
+# any distribution: one-line install into ~/.local
+curl -fsSL https://raw.githubusercontent.com/Vincent-Shih/braid/main/install.sh | sh
+
+# or unpack the tarball yourself
+tar xzf braid-&lt;version&gt;-linux-x86_64.tar.gz
+cd braid-&lt;version&gt;-linux-x86_64 &amp;&amp; ./install.sh --prefix /usr/local</code></pre>
+      <p>Full instructions, including the runtime libraries for other distributions, are in the
+        <a href="https://github.com/Vincent-Shih/braid#linux">README</a>.</p>
+    </div>
+  </section>
+
+  <footer>
+    <span>© 2026 Vincent Shih · Braid is MIT licensed</span>
+    <span class="sp"></span>
+    <a href="https://github.com/Vincent-Shih/braid">Source</a>
+    <a href="https://github.com/Vincent-Shih/braid/releases">All releases</a>
+    <a href="https://github.com/Vincent-Shih/braid/blob/main/CHANGELOG.md">Changelog</a>
+    <a href="https://github.com/Vincent-Shih/braid/issues">Report an issue</a>
+  </footer>
+</div>
+
+<script>
+(function () {
+  var REPO = "Vincent-Shih/braid";
+  var ua = navigator.userAgent || "";
+  var os = /Windows/i.test(ua) ? "win" : /Mac/i.test(ua) && !/iPhone|iPad/i.test(ua) ? "mac" : /Linux|X11/i.test(ua) && !/Android/i.test(ua) ? "linux" : "";
+  var arch = /arm|aarch64/i.test(ua) ? "arm" : "x86";
+  var NAMES = { mac: "macOS", win: "Windows", linux: "Linux" };
+
+  // Tabs
+  var tabs = document.querySelectorAll(".tabs button");
+  function show(id) {
+    tabs.forEach(function (b) { b.setAttribute("aria-selected", String(b.dataset.tab === id)); });
+    ["mac", "win", "linux"].forEach(function (t) { document.getElementById("p-" + t).hidden = (t !== id); });
+  }
+  tabs.forEach(function (b) { b.addEventListener("click", function () { show(b.dataset.tab); }); });
+  if (os) show(os);
+
+  function classify(name) {
+    var n = name.toLowerCase();
+    if (n === "sha256sums") return null;
+    if (/macos/.test(n)) return { os: "mac", label: /\.dmg$/.test(n) ? "Disk image (.dmg)" : "Zip (.zip)", arch: "universal", rank: /\.dmg$/.test(n) ? 0 : 1 };
+    if (/windows/.test(n)) {
+      var a = /arm64/.test(n) ? "arm" : "x86";
+      return { os: "win", label: /setup\.exe$/.test(n) ? "Installer (.exe)" : "Portable (.zip)", arch: a, rank: /setup\.exe$/.test(n) ? 0 : 1 };
+    }
+    if (/linux|\.deb$/.test(n)) {
+      var la = /(aarch64|arm64)/.test(n) ? "arm" : "x86";
+      return { os: "linux", label: /\.deb$/.test(n) ? ".deb" : ".tar.gz", arch: la, rank: /\.deb$/.test(n) ? 0 : 1 };
+    }
+    return null;
+  }
+  var archName = { arm: "ARM64", x86: "x86-64", universal: "Apple Silicon + Intel" };
+
+  function build(rel) {
+    var assets = (rel.assets || []).map(function (a) {
+      var c = classify(a.name); return c ? Object.assign({ url: a.browser_download_url, name: a.name }, c) : null;
+    }).filter(Boolean);
+    document.getElementById("ver").textContent = "Latest release: " + rel.name + " — " +
+      new Date(rel.published_at).toLocaleDateString(undefined, { year: "numeric", month: "long", day: "numeric" });
+    var rows = document.getElementById("rows");
+    rows.textContent = "";
+    ["mac", "win", "linux"].forEach(function (o) {
+      var mine = assets.filter(function (a) { return a.os === o; });
+      if (!mine.length) return;
+      var archs = [];
+      mine.forEach(function (a) { if (archs.indexOf(a.arch) < 0) archs.push(a.arch); });
+      var tr = document.createElement("tr");
+      var td1 = document.createElement("td"); td1.textContent = NAMES[o];
+      var td2 = document.createElement("td");
+      archs.forEach(function (ar) {
+        var box = document.createElement("div"); box.style.marginBottom = "6px";
+        var s = document.createElement("small"); s.textContent = archName[ar]; box.appendChild(s);
+        var f = document.createElement("div"); f.className = "files";
+        mine.filter(function (a) { return a.arch === ar; }).sort(function (a, b) { return a.rank - b.rank; }).forEach(function (a) {
+          var l = document.createElement("a"); l.href = a.url; l.textContent = a.label; l.title = a.name; f.appendChild(l);
+        });
+        box.appendChild(f); td2.appendChild(box);
+      });
+      tr.appendChild(td1); tr.appendChild(td2); rows.appendChild(tr);
+    });
+    // Primary button: best match for this visitor
+    var best = assets.filter(function (a) { return a.os === os && (a.arch === arch || a.arch === "universal"); })
+                     .sort(function (a, b) { return a.rank - b.rank; })[0];
+    var btn = document.getElementById("primary");
+    if (best) {
+      btn.href = best.url;
+      btn.textContent = "Download for " + NAMES[os];
+      document.getElementById("meta").textContent = rel.name + " · " + best.name;
+    } else {
+      btn.href = rel.html_url;
+      document.getElementById("meta").textContent = rel.name;
+    }
+  }
+
+  fetch("https://api.github.com/repos/" + REPO + "/releases/latest", { headers: { Accept: "application/vnd.github+json" } })
+    .then(function (r) { if (!r.ok) throw new Error(r.status); return r.json(); })
+    .then(build)
+    .catch(function () {
+      document.getElementById("ver").textContent = "Latest release";
+    });
+})();
+</script>
+</body>
+</html>

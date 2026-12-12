@@ -1,0 +1,1035 @@
+//! Application state and behaviour. Rendering lives in `ui.rs`.
+
+use std::collections::HashSet;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use gpui::{
+    App, AppContext, ClipboardItem, Context, Entity, FocusHandle, Focusable, PathPromptOptions, Pixels, Point,
+    ScrollStrategy, Subscription, Task, UniformListScrollHandle, Window, actions,
+};
+
+use crate::git::{self, ChangedFile, Loc, CommitDetail, DiffLine, DiffTarget, Op, ResetMode, Snapshot, WIP};
+use crate::conflict::{self, Choice, Segment};
+use crate::graph::{self, GraphRow};
+use crate::input::{InputEvent, TextInput};
+use crate::picker::Picker;
+
+actions!(braid, [Quit, OpenRepo, Refresh, ToggleSidebar, ToggleDetail, DialogOk, DialogCancel, DoCommit]);
+
+#[derive(Clone)]
+pub enum PromptKind {
+    NewBranch { at: String },
+    NewTag { at: String },
+    Stash,
+    OpenRemote,
+    Confirm { op: Op, text: String },
+}
+
+pub struct Prompt {
+    pub title: String,
+    pub ok_label: String,
+    pub placeholder: String,
+    pub kind: PromptKind,
+}
+
+#[derive(Clone)]
+pub enum MenuAction {
+    Run(Op),
+    Prompt(PromptKind, String, String, String), // kind, title, ok label, placeholder
+    Copy(String),
+}
+
+#[derive(Clone)]
+pub struct MenuItem {
+    pub label: String,
+    pub action: Option<MenuAction>, // None = separator
+}
+
+impl MenuItem {
+    pub fn new(label: impl Into<String>, action: MenuAction) -> Self {
+        Self { label: label.into(), action: Some(action) }
+    }
+    pub fn sep() -> Self {
+        Self { label: String::new(), action: None }
+    }
+}
+
+pub struct Menu {
+    pub pos: Point<Pixels>,
+    pub items: Vec<MenuItem>,
+}
+
+pub struct Toast {
+    pub text: String,
+    pub error: bool,
+    pub gen_id: u64,
+}
+
+pub struct DiffView {
+    pub target: DiffTarget,
+    pub lines: Arc<Vec<DiffLine>>,
+    pub loading: bool,
+    pub error: Option<String>,
+    pub scroll: UniformListScrollHandle,
+}
+
+/// Notifications from a repo tab to the workspace that owns it.
+pub enum RepoEvent {
+    /// The user asked to open another repository (local path or SSH address).
+    OpenInNewTab(Loc),
+}
+
+impl gpui::EventEmitter<RepoEvent> for RepoView {}
+
+pub struct Resolver {
+    pub path: String,
+    pub xy: (char, char),
+    pub segments: Vec<Segment>,
+    pub loading: bool,
+    pub error: Option<String>,
+    /// Index of the segment currently being hand-edited.
+    pub editing: Option<usize>,
+    /// File is not valid UTF-8 text, so it cannot be merged block by block.
+    pub binary: bool,
+    /// File does not exist in the worktree (e.g. deleted on one side).
+    pub missing: bool,
+}
+
+pub struct RepoView {
+    pub snap: Option<Arc<Snapshot>>,
+    pub rows: Arc<Vec<GraphRow>>,
+    pub graph_lanes: usize,
+    pub selected: Option<String>,
+    pub detail: Option<CommitDetail>,
+    pub detail_loading: bool,
+    pub diff: Option<DiffView>,
+    pub resolver: Option<Resolver>,
+    pub edit_input: Entity<TextInput>,
+
+    pub list: UniformListScrollHandle,
+    pub summary: Entity<TextInput>,
+    pub description: Entity<TextInput>,
+    pub prompt_input: Entity<TextInput>,
+    pub password_input: Entity<TextInput>,
+    pub picker: Option<Picker>,
+    pub amend: bool,
+    pub prompt: Option<Prompt>,
+    pub menu: Option<Menu>,
+    pub toast: Option<Toast>,
+    pub busy: Option<String>,
+    pub collapsed: HashSet<&'static str>,
+    pub sidebar_hidden: bool,
+    pub sidebar_scroll: gpui::ScrollHandle,
+    pub files_scroll: gpui::ScrollHandle,
+    pub wip_scroll: gpui::ScrollHandle,
+    pub picker_scroll: gpui::ScrollHandle,
+    pub resolver_scroll: gpui::ScrollHandle,
+    pub detail_hidden: bool,
+    pub focus: FocusHandle,
+
+    root: Option<Loc>,
+    requested: Option<Loc>,
+    pub active: bool,
+    fingerprint: String,
+    gen_id: u64,
+    toast_gen: u64,
+    _poll: Option<Task<()>>,
+    _subs: Vec<Subscription>,
+}
+
+impl RepoView {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let summary = cx.new(|cx| TextInput::new("Summary", cx));
+        let description = cx.new(|cx| TextInput::multiline("Description (optional)", 3, cx));
+        let prompt_input = cx.new(|cx| TextInput::new("", cx));
+        let password_input = cx.new(|cx| {
+            let mut t = TextInput::new("Password", cx);
+            t.set_mask(true, cx);
+            t
+        });
+        let edit_input = cx.new(|cx| TextInput::multiline("Resolved text for this conflict", 5, cx));
+        let mut subs = Vec::new();
+        subs.push(cx.subscribe_in(&prompt_input, window, |this, _, ev: &InputEvent, window, cx| {
+            if this.picker.is_some() {
+                match ev {
+                    InputEvent::Submit => this.picker_accept(window, cx),
+                    InputEvent::Cancel => this.picker_back(window, cx),
+                    InputEvent::Changed => this.picker_filter_changed(cx),
+                    InputEvent::Up => this.picker_move(-1, cx),
+                    InputEvent::Down => this.picker_move(1, cx),
+                }
+                return;
+            }
+            match ev {
+                InputEvent::Submit => this.submit_prompt(window, cx),
+                InputEvent::Cancel => this.close_prompt(window, cx),
+                _ => {}
+            }
+        }));
+        subs.push(cx.subscribe_in(&password_input, window, |this, _, ev: &InputEvent, window, cx| match ev {
+            InputEvent::Submit => this.picker_submit_password(window, cx),
+            InputEvent::Cancel => this.picker_back(window, cx),
+            _ => {}
+        }));
+        subs.push(cx.subscribe_in(&edit_input, window, |this, _, ev: &InputEvent, window, cx| {
+            if matches!(ev, InputEvent::Cancel) {
+                this.cancel_edit(window, cx);
+            }
+        }));
+        for input in [&summary, &description] {
+            subs.push(cx.subscribe_in(input, window, |this, _, ev: &InputEvent, _w, cx| {
+                match ev {
+                    InputEvent::Changed => cx.notify(),
+                    InputEvent::Submit => this.focus_next_commit_field(_w, cx), // summary only; description inserts newlines
+                    _ => {}
+                }
+            }));
+        }
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        Self {
+            snap: None,
+            rows: Arc::new(Vec::new()),
+            graph_lanes: 1,
+            selected: None,
+            detail: None,
+            detail_loading: false,
+            diff: None,
+            resolver: None,
+            edit_input,
+            list: UniformListScrollHandle::new(),
+            summary,
+            description,
+            prompt_input,
+            password_input,
+            picker: None,
+            amend: false,
+            prompt: None,
+            menu: None,
+            toast: None,
+            busy: None,
+            collapsed: HashSet::new(),
+            sidebar_hidden: false,
+            sidebar_scroll: Default::default(),
+            files_scroll: Default::default(),
+            wip_scroll: Default::default(),
+            picker_scroll: Default::default(),
+            resolver_scroll: Default::default(),
+            detail_hidden: false,
+            focus,
+            root: None,
+            requested: None,
+            active: true,
+            fingerprint: String::new(),
+            gen_id: 0,
+            toast_gen: 0,
+            _poll: None,
+            _subs: subs,
+        }
+    }
+
+    fn focus_next_commit_field(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Enter in summary moves to description; Enter in description commits.
+        if self.summary.focus_handle(cx).is_focused(window) {
+            let h = self.description.focus_handle(cx);
+            window.focus(&h, cx);
+        } else {
+            self.commit(window, cx);
+        }
+    }
+
+    // ───────────── background helper ─────────────
+
+    pub(crate) fn spawn_bg<T: Send + 'static>(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        work: impl FnOnce() -> T + Send + 'static,
+        then: impl FnOnce(&mut Self, T, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        cx.spawn_in(window, async move |this, cx| {
+            let out = cx.background_executor().spawn(async move { work() }).await;
+            this.update_in(cx, |this, window, cx| then(this, out, window, cx)).ok();
+        })
+        .detach();
+    }
+
+    // ───────────── repository loading ─────────────
+
+    pub fn open_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Open Repository".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await {
+                if let Some(p) = paths.into_iter().next() {
+                    this.update_in(cx, |_, _, cx| cx.emit(RepoEvent::OpenInNewTab(Loc::local(p)))).ok();
+                }
+            }
+        })
+        .detach();
+    }
+
+    pub fn title(&self) -> String {
+        match (&self.snap, &self.requested) {
+            (Some(s), _) => s.root.name(),
+            (None, Some(r)) if self.busy.is_some() => format!("{}…", r.name()),
+            _ => "New Tab".into(),
+        }
+    }
+
+    pub fn host(&self) -> Option<String> {
+        self.snap.as_ref().and_then(|s| s.root.host.clone())
+    }
+
+    pub fn loc(&self) -> Option<Loc> {
+        self.snap.as_ref().map(|s| s.root.clone()).or_else(|| self.requested.clone())
+    }
+
+    /// No repository loaded (and none loading): a new tab can reuse this one.
+    pub fn is_blank(&self) -> bool {
+        self.snap.is_none() && self.busy.is_none()
+    }
+
+    pub fn set_active(&mut self, active: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let was = self.active;
+        self.active = active;
+        if active && !was && self.root.is_some() {
+            self.reload(window, cx);
+        }
+    }
+
+    pub fn window_title(&self) -> String {
+        match &self.snap {
+            Some(s) => format!(
+                "{} — {}",
+                s.root.display(),
+                s.head_branch.clone().unwrap_or_else(|| "detached HEAD".into())
+            ),
+            None => "Braid".into(),
+        }
+    }
+
+    pub fn open_remote_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_picker(window, cx);
+    }
+
+    #[allow(dead_code)]
+    fn open_remote_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_prompt(
+            PromptKind::OpenRemote,
+            "Open repository by path or SSH address".into(),
+            "Open".into(),
+            "e.g.  user@host:/home/me/repo".into(),
+            window,
+            cx,
+        );
+    }
+
+    pub fn open(&mut self, path: Loc, window: &mut Window, cx: &mut Context<Self>) {
+        self.requested = Some(path.clone());
+        self.gen_id += 1;
+        let gen_id = self.gen_id;
+        self.busy = Some("Opening repository".into());
+        cx.notify();
+        let p = path.clone();
+        self.spawn_bg(window, cx, move || git::load_snapshot(&p), move |this, res, window, cx| {
+            this.busy = None;
+            match res {
+                Ok(snap) => {
+                    this.root = Some(snap.root.clone());
+                    this.selected = None;
+                    this.detail = None;
+                    this.diff = None;
+                    this.gen_id = gen_id;
+                    this.apply(snap, window, cx);
+                    this.start_polling(window, cx);
+                }
+                Err(e) => this.show_toast(e.to_string(), true, cx),
+            }
+            cx.notify();
+        });
+    }
+
+    pub fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(root) = self.root.clone() else { return };
+        self.gen_id += 1;
+        let gen_id = self.gen_id;
+        self.spawn_bg(
+            window,
+            cx,
+            move || (git::load_snapshot(&root), git::fingerprint(&root)),
+            move |this, (res, fp), window, cx| {
+                if this.gen_id != gen_id {
+                    return;
+                }
+                match res {
+                    Ok(snap) => {
+                        this.fingerprint = fp;
+                        this.apply(snap, window, cx)
+                    }
+                    Err(e) => this.show_toast(e.to_string(), true, cx),
+                }
+            },
+        );
+    }
+
+    fn apply(&mut self, snap: Snapshot, window: &mut Window, cx: &mut Context<Self>) {
+        let rows = graph::layout(&snap.commits);
+        self.graph_lanes = rows.iter().map(|r| r.width).max().unwrap_or(1).max(1);
+        self.rows = Arc::new(rows);
+
+        // Keep selection if it still exists, otherwise fall back.
+        let keep = self.selected.as_ref().is_some_and(|h| snap.index.contains_key(h));
+        if !keep {
+            self.selected = None;
+            self.detail = None;
+        }
+        // If the WIP row vanished while the diff of a working file was open, close it.
+        if let Some(d) = &self.diff {
+            if !matches!(d.target, DiffTarget::Commit { .. }) && snap.status.is_empty() {
+                self.diff = None;
+            }
+        }
+        if let Some(r) = &self.resolver {
+            if !snap.status.iter().any(|f| f.conflicted() && f.path == r.path) {
+                self.resolver = None;
+            }
+        }
+        let title = format!(
+            "{} — {}",
+            snap.root.name(),
+            snap.head_branch.clone().unwrap_or_else(|| "detached HEAD".into())
+        );
+        let _ = &title;
+        let first_load = self.snap.is_none();
+        self.snap = Some(Arc::new(snap));
+        if first_load || !keep {
+            // Select the most relevant row: WIP if present, else HEAD.
+            let target = self.snap.as_ref().and_then(|s| {
+                s.commits
+                    .first()
+                    .filter(|c| c.is_wip())
+                    .map(|c| c.hash.clone())
+                    .or_else(|| s.head_hash.clone())
+            });
+            if let Some(h) = target {
+                self.select(h, false, window, cx);
+            }
+        } else if let Some(h) = self.selected.clone() {
+            if h != WIP {
+                self.load_detail(h, window, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    fn start_polling(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self._poll = Some(cx.spawn_in(window, async move |this, cx| {
+            loop {
+                let remote = this.read_with(cx, |t, _| t.root.as_ref().is_some_and(|r| r.is_remote())).unwrap_or(false);
+                cx.background_executor().timer(Duration::from_millis(if remote { 8000 } else { 2500 })).await;
+                let Ok(Some(root)) = this.read_with(cx, |t, _| t.root.clone().filter(|_| t.busy.is_none() && t.active)) else {
+                    continue;
+                };
+                let fp = cx.background_executor().spawn(async move { git::fingerprint(&root) }).await;
+                let changed = this
+                    .update_in(cx, |t, window, cx| {
+                        if !t.fingerprint.is_empty() && t.fingerprint != fp && t.busy.is_none() {
+                            t.reload(window, cx);
+                            true
+                        } else {
+                            if t.fingerprint.is_empty() {
+                                t.fingerprint = fp;
+                            }
+                            false
+                        }
+                    })
+                    .unwrap_or(false);
+                let _ = changed;
+            }
+        }));
+    }
+
+    // ───────────── selection / details / diffs ─────────────
+
+    pub fn select(&mut self, hash: String, scroll: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.diff = None;
+        self.resolver = None;
+        self.detail = None;
+        if scroll {
+            if let Some(ix) = self.snap.as_ref().and_then(|s| s.index.get(&hash).copied()) {
+                self.list.scroll_to_item(ix, ScrollStrategy::Center);
+            }
+        }
+        self.selected = Some(hash.clone());
+        if hash != WIP {
+            self.load_detail(hash, window, cx);
+        }
+        cx.notify();
+    }
+
+    fn load_detail(&mut self, hash: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(root) = self.root.clone() else { return };
+        self.detail_loading = true;
+        let h = hash.clone();
+        self.spawn_bg(window, cx, move || git::commit_detail(&root, &h), move |this, res, _w, cx| {
+            if this.selected.as_deref() != Some(hash.as_str()) {
+                return;
+            }
+            this.detail_loading = false;
+            match res {
+                Ok(d) => this.detail = Some(d),
+                Err(e) => this.show_toast(e.to_string(), true, cx),
+            }
+            cx.notify();
+        });
+    }
+
+    pub fn show_diff(&mut self, target: DiffTarget, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(root) = self.root.clone() else { return };
+        self.diff = Some(DiffView {
+            target: target.clone(),
+            lines: Arc::new(Vec::new()),
+            loading: true,
+            error: None,
+            scroll: UniformListScrollHandle::new(),
+        });
+        cx.notify();
+        let t = target.clone();
+        self.spawn_bg(window, cx, move || git::load_diff(&root, &t), move |this, res, _w, cx| {
+            if let Some(d) = this.diff.as_mut() {
+                if d.target == target {
+                    d.loading = false;
+                    match res {
+                        Ok(lines) => d.lines = Arc::new(lines),
+                        Err(e) => d.error = Some(e.to_string()),
+                    }
+                    cx.notify();
+                }
+            }
+        });
+    }
+
+    pub fn close_diff(&mut self, cx: &mut Context<Self>) {
+        self.diff = None;
+        cx.notify();
+    }
+
+    pub fn commit_files(&self) -> &[ChangedFile] {
+        self.detail.as_ref().map(|d| d.files.as_slice()).unwrap_or(&[])
+    }
+
+    // ───────────── toast ─────────────
+
+    pub fn show_toast(&mut self, text: String, error: bool, cx: &mut Context<Self>) {
+        self.toast_gen += 1;
+        let gen_id = self.toast_gen;
+        self.toast = Some(Toast { text, error, gen_id });
+        if !error {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(Duration::from_secs(5)).await;
+                this.update(cx, |t, cx| {
+                    if t.toast.as_ref().is_some_and(|x| x.gen_id == gen_id) {
+                        t.toast = None;
+                        cx.notify();
+                    }
+                })
+                .ok();
+            })
+            .detach();
+        }
+        cx.notify();
+    }
+
+    // ───────────── operations ─────────────
+
+    /// Entry point for UI actions: destructive operations ask for confirmation first.
+    pub fn request_op(&mut self, op: Op, window: &mut Window, cx: &mut Context<Self>) {
+        if op.is_destructive() {
+            let text = match &op {
+                Op::Reset { hash, mode: ResetMode::Hard } => format!(
+                    "Hard reset to {}? All uncommitted changes will be lost.",
+                    &hash[..hash.len().min(7)]
+                ),
+                Op::Discard { path, .. } => format!("Discard all changes in {path}? This cannot be undone."),
+                Op::DeleteBranch { name, .. } => format!("Delete branch {name}? Unmerged commits may be lost."),
+                Op::DeleteRemoteBranch { remote, name } => format!("Delete {name} from {remote}? This affects the remote repository."),
+                Op::StashDrop(n) => format!("Drop {n}? This cannot be undone."),
+                Op::Abort(s) => format!("Abort the {} in progress?", s.label().to_lowercase()),
+                _ => format!("{}?", op.label()),
+            };
+            let kind = PromptKind::Confirm { op: match op {
+                Op::DeleteBranch { name, .. } => Op::DeleteBranch { name, force: true },
+                other => other,
+            }, text };
+            self.open_prompt(kind, "Are you sure?".into(), "Confirm".into(), String::new(), window, cx);
+        } else {
+            self.exec_op(op, window, cx);
+        }
+    }
+
+    pub fn exec_op(&mut self, op: Op, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(root) = self.root.clone() else { return };
+        if self.busy.is_some() {
+            return;
+        }
+        let label = op.label();
+        self.busy = Some(label.clone());
+        self.toast = None;
+        cx.notify();
+        let is_commit = matches!(op, Op::Commit { .. });
+        self.spawn_bg(window, cx, move || op.execute(&root), move |this, res, window, cx| {
+            this.busy = None;
+            match res {
+                Ok(_) => {
+                    this.show_toast(format!("{label} — done"), false, cx);
+                    if is_commit {
+                        this.summary.update(cx, |i, cx| i.set_text("", window, cx));
+                        this.description.update(cx, |i, cx| i.set_text("", window, cx));
+                        this.amend = false;
+                    }
+                }
+                Err(e) => this.show_toast(e.to_string(), true, cx),
+            }
+            this.reload(window, cx);
+        });
+    }
+
+    pub fn commit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(snap) = self.snap.clone() else { return };
+        let summary = self.summary.read(cx).text().trim().to_string();
+        let description = self.description.read(cx).text().trim().to_string();
+        let has_staged = snap.status.iter().any(|f| f.staged());
+        if !self.amend && !has_staged {
+            self.show_toast("Nothing staged to commit".into(), true, cx);
+            return;
+        }
+        if summary.is_empty() && !self.amend {
+            self.show_toast("Enter a commit summary".into(), true, cx);
+            return;
+        }
+        self.exec_op(Op::Commit { summary, description, amend: self.amend }, window, cx);
+    }
+
+    pub fn toggle_amend(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.amend = !self.amend;
+        if self.amend && self.summary.read(cx).is_empty() {
+            // Prefill with the last commit message for convenience.
+            if let Some(snap) = &self.snap {
+                if let Some(c) = snap.commits.iter().find(|c| !c.is_wip()) {
+                    let subj = c.subject.clone();
+                    self.summary.update(cx, |i, cx| i.set_text(&subj, window, cx));
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn fetch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.exec_op(Op::Fetch, window, cx);
+    }
+
+    pub fn pull(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.exec_op(Op::Pull, window, cx);
+    }
+
+    pub fn push(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(snap) = self.snap.clone() else { return };
+        let Some(branch) = snap.head_branch.clone() else {
+            self.show_toast("Cannot push from a detached HEAD".into(), true, cx);
+            return;
+        };
+        self.push_branch(&snap, branch, window, cx);
+    }
+
+    pub fn push_branch(&mut self, snap: &Snapshot, branch: String, window: &mut Window, cx: &mut Context<Self>) {
+        let upstream = snap.local.iter().find(|b| b.name == branch).and_then(|b| b.upstream.clone());
+        let op = match upstream {
+            Some(u) => {
+                let remote = u.split('/').next().unwrap_or("origin").to_string();
+                Op::Push { remote, branch, set_upstream: false }
+            }
+            None => {
+                let Some(remote) = snap
+                    .remotes
+                    .iter()
+                    .find(|r| r.as_str() == "origin")
+                    .or(snap.remotes.first())
+                    .cloned()
+                else {
+                    self.show_toast("No remote configured".into(), true, cx);
+                    return;
+                };
+                Op::Push { remote, branch, set_upstream: true }
+            }
+        };
+        self.exec_op(op, window, cx);
+    }
+
+    pub fn checkout_remote(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(snap) = self.snap.clone() else { return };
+        let local = name.split_once('/').map(|(_, b)| b.to_string()).unwrap_or_else(|| name.clone());
+        if snap.local.iter().any(|b| b.name == local) {
+            self.exec_op(Op::Switch(local), window, cx);
+        } else {
+            self.exec_op(Op::CheckoutRemote(name), window, cx);
+        }
+    }
+
+    pub fn stash_quick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.snap.as_ref().is_some_and(|s| s.status.is_empty()) {
+            self.show_toast("No local changes to stash".into(), true, cx);
+            return;
+        }
+        self.open_prompt(PromptKind::Stash, "Stash changes".into(), "Stash".into(), "Message (optional)".into(), window, cx);
+    }
+
+    pub fn pop_stash(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.snap.as_ref().and_then(|s| s.stashes.first()).map(|s| s.name.clone()) {
+            Some(n) => self.exec_op(Op::StashPop(n), window, cx),
+            None => self.show_toast("No stashes".into(), true, cx),
+        }
+    }
+
+    pub fn new_branch_here(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let at = self.selected.clone().filter(|h| h != WIP).or_else(|| self.snap.as_ref().and_then(|s| s.head_hash.clone()));
+        match at {
+            Some(at) => self.open_prompt(PromptKind::NewBranch { at }, "Create branch".into(), "Create".into(), "Branch name".into(), window, cx),
+            None => self.show_toast("Repository has no commits yet".into(), true, cx),
+        }
+    }
+
+    // ───────────── prompt & menu ─────────────
+
+    pub fn open_prompt(&mut self, kind: PromptKind, title: String, ok_label: String, placeholder: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.menu = None;
+        let needs_input = !matches!(kind, PromptKind::Confirm { .. });
+        self.prompt = Some(Prompt { title, ok_label, placeholder, kind });
+        let hint = self.prompt.as_ref().map(|p| p.placeholder.clone()).unwrap_or_default();
+        self.prompt_input.update(cx, |i, cx| {
+            i.set_placeholder(&hint, cx);
+            i.set_text("", window, cx);
+        });
+        if needs_input {
+            let h = self.prompt_input.focus_handle(cx);
+            window.focus(&h, cx);
+        } else {
+            window.focus(&self.focus, cx);
+        }
+        cx.notify();
+    }
+
+    pub fn close_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.prompt = None;
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    pub fn submit_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(p) = self.prompt.take() else { return };
+        let text = self.prompt_input.read(cx).text().trim().to_string();
+        window.focus(&self.focus, cx);
+        match p.kind {
+            PromptKind::NewBranch { at } => {
+                if text.is_empty() {
+                    self.prompt = Some(Prompt { kind: PromptKind::NewBranch { at }, ..p });
+                    return;
+                }
+                self.exec_op(Op::CreateBranch { name: text, at }, window, cx)
+            }
+            PromptKind::NewTag { at } => {
+                if text.is_empty() {
+                    self.prompt = Some(Prompt { kind: PromptKind::NewTag { at }, ..p });
+                    return;
+                }
+                self.exec_op(Op::CreateTag { name: text, at }, window, cx)
+            }
+            PromptKind::Stash => self.exec_op(Op::StashPush(text), window, cx),
+            PromptKind::OpenRemote => {
+                if text.is_empty() {
+                    self.prompt = Some(Prompt { kind: PromptKind::OpenRemote, ..p });
+                    return;
+                }
+                let mut loc = Loc::parse(&text);
+                if !loc.is_remote() {
+                    // Local path: expand a leading ~ and check it exists.
+                    if let Some(rest) = text.strip_prefix('~') {
+                        if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
+                            loc = Loc::local(std::path::PathBuf::from(home).join(rest.trim_start_matches(['/', '\\'])));
+                        }
+                    }
+                    if !loc.path.exists() {
+                        self.show_toast(format!("{} does not exist", loc.path.display()), true, cx);
+                        self.prompt = Some(Prompt { kind: PromptKind::OpenRemote, ..p });
+                        return;
+                    }
+                }
+                cx.emit(RepoEvent::OpenInNewTab(loc));
+            }
+            PromptKind::Confirm { op, .. } => self.exec_op(op, window, cx),
+        }
+        cx.notify();
+    }
+
+    pub fn open_menu(&mut self, pos: Point<Pixels>, items: Vec<MenuItem>, cx: &mut Context<Self>) {
+        self.menu = Some(Menu { pos, items });
+        cx.notify();
+    }
+
+    pub fn run_menu_action(&mut self, action: MenuAction, window: &mut Window, cx: &mut Context<Self>) {
+        self.menu = None;
+        match action {
+            MenuAction::Run(op) => self.request_op(op, window, cx),
+            MenuAction::Prompt(kind, title, ok, ph) => self.open_prompt(kind, title, ok, ph, window, cx),
+            MenuAction::Copy(text) => {
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+                self.show_toast("Copied to clipboard".into(), false, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn dialog_ok(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.prompt.is_some() {
+            self.submit_prompt(window, cx);
+        }
+    }
+
+    pub fn dialog_cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.picker.is_some() {
+            self.picker_back(window, cx);
+        } else if self.prompt.is_some() {
+            self.close_prompt(window, cx);
+        } else if self.menu.is_some() {
+            self.menu = None;
+            cx.notify();
+        } else if self.resolver.as_ref().is_some_and(|r| r.editing.is_some()) {
+            self.cancel_edit(window, cx);
+        } else if self.resolver.is_some() {
+            self.resolver = None;
+            cx.notify();
+        } else if self.diff.is_some() {
+            self.diff = None;
+            cx.notify();
+        }
+    }
+
+    // ───────────── conflict resolver ─────────────
+
+    pub fn open_resolver(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(root) = self.root.clone() else { return };
+        let xy = self
+            .snap
+            .as_ref()
+            .and_then(|s| s.status.iter().find(|f| f.path == path))
+            .map(|f| (f.x, f.y))
+            .unwrap_or(('U', 'U'));
+        self.diff = None;
+        self.resolver = Some(Resolver {
+            path: path.clone(),
+            xy,
+            segments: Vec::new(),
+            loading: true,
+            error: None,
+            editing: None,
+            binary: false,
+            missing: false,
+        });
+        cx.notify();
+        let p = path.clone();
+        self.spawn_bg(window, cx, move || git::read_file(&root, &p), move |this, res, _w, cx| {
+            let Some(r) = this.resolver.as_mut().filter(|r| r.path == path) else { return };
+            r.loading = false;
+            match res {
+                Ok(bytes) => match String::from_utf8(bytes) {
+                    Ok(text) => r.segments = conflict::parse(&text),
+                    Err(_) => r.binary = true,
+                },
+                Err(_) => r.missing = true,
+            }
+            cx.notify();
+        });
+    }
+
+    pub fn set_choice(&mut self, ix: usize, choice: Choice, cx: &mut Context<Self>) {
+        if let Some(r) = self.resolver.as_mut() {
+            if let Some(Segment::Conflict(c)) = r.segments.get_mut(ix) {
+                c.choice = choice;
+            }
+            r.editing = None;
+        }
+        cx.notify();
+    }
+
+    pub fn start_edit(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(r) = self.resolver.as_mut() else { return };
+        let Some(Segment::Conflict(c)) = r.segments.get(ix) else { return };
+        let initial = c.resolved_text().unwrap_or_else(|| {
+            let mut s = c.ours.concat();
+            if !s.is_empty() && !s.ends_with('\n') {
+                s.push('\n');
+            }
+            s + &c.theirs.concat()
+        });
+        r.editing = Some(ix);
+        // Show the text without its final newline so the cursor lands on the last line.
+        let shown = initial.strip_suffix('\n').unwrap_or(&initial).to_string();
+        self.edit_input.update(cx, |i, cx| i.set_text(&shown, window, cx));
+        let h = self.edit_input.focus_handle(cx);
+        window.focus(&h, cx);
+        cx.notify();
+    }
+
+    pub fn apply_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.edit_input.read(cx).text().to_string();
+        if let Some(r) = self.resolver.as_mut() {
+            if let Some(ix) = r.editing.take() {
+                if let Some(Segment::Conflict(c)) = r.segments.get_mut(ix) {
+                    c.choice = Choice::Custom(text);
+                }
+            }
+        }
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    pub fn cancel_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(r) = self.resolver.as_mut() {
+            r.editing = None;
+        }
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    pub fn save_resolver(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(r) = &self.resolver else { return };
+        match conflict::render(&r.segments) {
+            Some(content) => {
+                let op = Op::WriteResolved { path: r.path.clone(), content };
+                self.resolver = None;
+                self.exec_op(op, window, cx);
+            }
+            None => self.show_toast("Resolve every conflict before saving".into(), true, cx),
+        }
+    }
+
+    pub fn resolver_op(&mut self, op: Op, window: &mut Window, cx: &mut Context<Self>) {
+        self.resolver = None;
+        self.exec_op(op, window, cx);
+    }
+
+    // ───────────── context menus ─────────────
+
+    pub fn commit_menu(&self, hash: &str) -> Vec<MenuItem> {
+        let Some(snap) = &self.snap else { return vec![] };
+        let Some(c) = snap.commit(hash) else { return vec![] };
+        if c.is_wip() {
+            let mut v = vec![MenuItem::new("Stash changes…", MenuAction::Prompt(PromptKind::Stash, "Stash changes".into(), "Stash".into(), "Message (optional)".into()))];
+            if !snap.status.is_empty() {
+                v.insert(0, MenuItem::new("Stage all changes", MenuAction::Run(Op::StageAll)));
+            }
+            return v;
+        }
+        let h = c.hash.clone();
+        let merge = c.parents.len() > 1;
+        let cur = snap.head_branch.clone();
+        let mut v = vec![
+            MenuItem::new("Checkout this commit (detached)", MenuAction::Run(Op::CheckoutDetached(h.clone()))),
+            MenuItem::new("Create branch here…", MenuAction::Prompt(PromptKind::NewBranch { at: h.clone() }, "Create branch".into(), "Create".into(), "Branch name".into())),
+            MenuItem::new("Create tag here…", MenuAction::Prompt(PromptKind::NewTag { at: h.clone() }, "Create tag".into(), "Create".into(), "Tag name".into())),
+            MenuItem::sep(),
+            MenuItem::new("Cherry-pick commit", MenuAction::Run(Op::CherryPick { hash: h.clone(), merge })),
+            MenuItem::new("Revert commit", MenuAction::Run(Op::Revert { hash: h.clone(), merge })),
+            MenuItem::new(
+                format!("Merge into {}", cur.clone().unwrap_or_else(|| "HEAD".into())),
+                MenuAction::Run(Op::Merge(h.clone())),
+            ),
+            MenuItem::sep(),
+        ];
+        let target = cur.unwrap_or_else(|| "HEAD".into());
+        v.push(MenuItem::new(format!("Reset {target} to here — soft"), MenuAction::Run(Op::Reset { hash: h.clone(), mode: ResetMode::Soft })));
+        v.push(MenuItem::new(format!("Reset {target} to here — mixed"), MenuAction::Run(Op::Reset { hash: h.clone(), mode: ResetMode::Mixed })));
+        v.push(MenuItem::new(format!("Reset {target} to here — hard"), MenuAction::Run(Op::Reset { hash: h.clone(), mode: ResetMode::Hard })));
+        v.push(MenuItem::sep());
+        v.push(MenuItem::new("Copy commit SHA", MenuAction::Copy(h)));
+        v
+    }
+
+    pub fn local_branch_menu(&self, name: &str) -> Vec<MenuItem> {
+        let Some(snap) = &self.snap else { return vec![] };
+        let is_current = snap.head_branch.as_deref() == Some(name);
+        let cur = snap.head_branch.clone().unwrap_or_else(|| "HEAD".into());
+        let mut v = Vec::new();
+        if !is_current {
+            v.push(MenuItem::new("Checkout", MenuAction::Run(Op::Switch(name.into()))));
+            v.push(MenuItem::new(format!("Merge {name} into {cur}"), MenuAction::Run(Op::Merge(name.into()))));
+            v.push(MenuItem::new(format!("Rebase {cur} onto {name}"), MenuAction::Run(Op::Rebase(name.into()))));
+            v.push(MenuItem::sep());
+        }
+        if let Some(remote) = snap.remotes.first() {
+            let has_up = snap.local.iter().find(|b| b.name == name).is_some_and(|b| b.upstream.is_some());
+            let r = snap.local.iter().find(|b| b.name == name).and_then(|b| b.upstream.as_ref()).and_then(|u| u.split('/').next()).unwrap_or(remote).to_string();
+            v.push(MenuItem::new("Push", MenuAction::Run(Op::Push { remote: r, branch: name.into(), set_upstream: !has_up })));
+        }
+        if !is_current {
+            v.push(MenuItem::new("Delete branch", MenuAction::Run(Op::DeleteBranch { name: name.into(), force: false })));
+        }
+        v.push(MenuItem::sep());
+        v.push(MenuItem::new("Copy branch name", MenuAction::Copy(name.into())));
+        v
+    }
+
+    pub fn remote_branch_menu(&self, name: &str) -> Vec<MenuItem> {
+        let Some(snap) = &self.snap else { return vec![] };
+        let cur = snap.head_branch.clone().unwrap_or_else(|| "HEAD".into());
+        let (remote, short) = name.split_once('/').map(|(a, b)| (a.to_string(), b.to_string())).unwrap_or_default();
+        vec![
+            MenuItem::new("Checkout (track remote branch)", MenuAction::Run(Op::CheckoutRemote(name.into()))),
+            MenuItem::new(format!("Merge {name} into {cur}"), MenuAction::Run(Op::Merge(name.into()))),
+            MenuItem::sep(),
+            MenuItem::new("Delete remote branch", MenuAction::Run(Op::DeleteRemoteBranch { remote, name: short })),
+            MenuItem::new("Copy branch name", MenuAction::Copy(name.into())),
+        ]
+    }
+
+    pub fn tag_menu(&self, name: &str, hash: &str) -> Vec<MenuItem> {
+        let remote = self.snap.as_ref().and_then(|s| s.remotes.first().cloned());
+        let mut v = vec![MenuItem::new("Checkout (detached)", MenuAction::Run(Op::CheckoutDetached(hash.into())))];
+        if let Some(remote) = remote {
+            v.push(MenuItem::new("Push tag", MenuAction::Run(Op::PushTag { remote, name: name.into() })));
+        }
+        v.push(MenuItem::new("Delete tag", MenuAction::Run(Op::DeleteTag(name.into()))));
+        v.push(MenuItem::sep());
+        v.push(MenuItem::new("Copy tag name", MenuAction::Copy(name.into())));
+        v
+    }
+
+    pub fn stash_menu(&self, name: &str) -> Vec<MenuItem> {
+        vec![
+            MenuItem::new("Apply stash", MenuAction::Run(Op::StashApply(name.into()))),
+            MenuItem::new("Pop stash", MenuAction::Run(Op::StashPop(name.into()))),
+            MenuItem::new("Drop stash", MenuAction::Run(Op::StashDrop(name.into()))),
+        ]
+    }
+}
+
+pub fn init_actions(cx: &mut App) {
+    use gpui::KeyBinding;
+    cx.bind_keys([
+        KeyBinding::new(modk!("q"), Quit, None),
+        KeyBinding::new(modk!("o"), OpenRepo, None),
+        KeyBinding::new(modk!("r"), Refresh, None),
+        KeyBinding::new(modk!("b"), ToggleSidebar, None),
+        KeyBinding::new(modk!("shift-b"), ToggleDetail, None),
+        KeyBinding::new(modk!("enter"), DoCommit, None),
+        KeyBinding::new("enter", DialogOk, Some("Root")),
+        KeyBinding::new("escape", DialogCancel, Some("Root")),
+    ]);
+    cx.on_action(|_: &Quit, cx| cx.quit());
+}

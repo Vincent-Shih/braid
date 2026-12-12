@@ -1,0 +1,21 @@
+[package]
+name = "braid"
+version = "0.1.0"
+edition = "2024"
+description = "A fast, native Git client with a commit graph, built with Rust and GPUI"
+license = "MIT"
+repository = "https://github.com/Vincent-Shih/braid"
+readme = "README.md"
+keywords = ["git", "gui", "gpui", "commit-graph"]
+categories = ["development-tools", "gui"]
+publish = false
+
+[dependencies]
+gpui = "0.3.0"
+anyhow = "1"
+gpui_platform = { version = "0.3.0", features = ["font-kit", "wayland", "x11"] }
+unicode-segmentation = "1.14.0"
+
+[profile.release]
+lto = "thin"
+strip = true

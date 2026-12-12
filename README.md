@@ -1,0 +1,204 @@
+<div align="center">
+  <img src="docs/img/icon.png" alt="Braid" width="120" height="120">
+  <h1>Braid</h1>
+  <p><b>A fast, native Git client with a colour-coded commit graph.</b><br>
+  Built with Rust and <a href="https://www.gpui.rs/">GPUI</a>. Runs on macOS, Windows and Linux, on Intel/AMD and ARM.</p>
+  <p>
+    <a href="../../releases/latest"><img src="https://img.shields.io/github/v/release/Vincent-Shih/braid?label=version&style=flat-square" alt="Version"></a>
+    <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg?style=flat-square" alt="License"></a>
+    <img src="https://img.shields.io/badge/platforms-macOS%20%C2%B7%20Windows%20%C2%B7%20Linux-lightgrey?style=flat-square" alt="Platforms">
+    <img src="https://img.shields.io/badge/built%20with-Rust%20%2B%20GPUI-orange?style=flat-square" alt="Rust and GPUI">
+    <a href="../../actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/Vincent-Shih/braid/ci.yml?branch=main&style=flat-square&label=ci" alt="CI"></a>
+  </p>
+  <p><a href="../../releases/latest"><b>Download</b></a> · <a href="#installation">Install</a> · <a href="CHANGELOG.md">Changelog</a> · <a href="#building-from-source">Build from source</a></p>
+</div>
+
+<p align="center">
+  <img src="docs/img/hero.png" alt="Braid showing a commit graph with branches, tags and remotes" width="1000">
+</p>
+
+## Features
+
+- **A graph you can read**: colour-coded lanes, smooth merge curves, and glass-style badges for local branches, remotes, tags and `HEAD`. The trunk stays in the first lane, merge commits are dimmed, and a branch and its remote copy share one badge.
+- **Everyday Git, one click away**: fetch, pull, push, checkout (also of remote branches and single commits), create and delete branches and tags, merge, rebase, cherry-pick, revert, reset, stash, stage, unstage, discard and commit with a multi-line description or amend.
+- **Resolve merge conflicts in the app**: *ours* and *theirs* side by side. Accept either side, both, both reversed, or edit the result by hand, then stage with one click and *Continue* or *Abort* the merge, rebase, cherry-pick or revert.
+- **SSH remotes**: choose a host from your `~/.ssh/config`, type to filter, enter a password if the server asks for one, then browse the remote folders and open a repository as if it were local.
+- **Many repositories, one window**: local and remote repositories side by side in tabs. Your tabs are restored on the next start.
+- **Diffs that are never cut off**: long lines scroll horizontally, and every scrollable area has a scrollbar.
+- **Collapsible panels**, native menus, full IME support for CJK input, and a dark theme.
+- **Small and quick**: a single native binary of about 12 MB, drawn on the GPU, around 120 MB of memory for a typical repository.
+- **Uses the Git you already have**: Braid runs your installed `git`, so hooks, config and behaviour match your terminal.
+
+## Installation
+
+Download the file for your system from the [latest release](../../releases/latest), or use one of the commands below. Every release includes a `SHA256SUMS` file.
+
+| Platform | Architecture | Download |
+| --- | --- | --- |
+| macOS 11+ | Apple Silicon and Intel (universal) | `Braid-<version>-macos-universal.dmg` |
+| Windows 10 / 11 | x86-64, ARM64 | `Braid-<version>-windows-<arch>-setup.exe`, or the portable `.zip` |
+| Linux (glibc 2.35+) | x86-64, ARM64 | `braid_<version>_<arch>.deb` or `braid-<version>-linux-<arch>.tar.gz` |
+
+You also need `git` on your `PATH`. Remote repositories additionally need an OpenSSH client (`ssh`).
+
+### macOS
+
+With [Homebrew](https://brew.sh):
+
+```bash
+brew install --cask Vincent-Shih/braid/braid
+```
+
+Or open the `.dmg` and drag **Braid** to *Applications*, or run:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Vincent-Shih/braid/main/install.sh | sh
+```
+
+Braid is signed with an Apple Developer ID and notarized by Apple, so it opens normally with no extra steps.
+
+### Windows
+
+Run `Braid-<version>-windows-<arch>-setup.exe`, or unzip the portable `.zip` and start `braid.exe`. Choose *x86_64* on Intel/AMD PCs and *arm64* on ARM PCs. If SmartScreen warns about an unknown publisher, choose **More info → Run anyway**.
+
+### Linux
+
+<details open>
+<summary><strong>Debian, Ubuntu and derivatives</strong></summary>
+
+```bash
+sudo apt install ./braid_<version>_amd64.deb      # use _arm64.deb on ARM
+```
+
+`apt` pulls in the libraries Braid needs. Start it from your application menu or with `braid`. Remove it with `sudo apt remove braid`.
+
+</details>
+
+<details>
+<summary><strong>Any distribution: install script</strong></summary>
+
+Installs into `~/.local` (no root needed) and adds a menu entry and icon:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Vincent-Shih/braid/main/install.sh | sh
+```
+
+Add `--prefix /usr/local` (run with `sudo`) for a system-wide install, `--version 0.1.0` for a specific release, and `--uninstall` to remove it. Make sure `~/.local/bin` is on your `PATH`.
+
+</details>
+
+<details>
+<summary><strong>Any distribution: tarball</strong></summary>
+
+```bash
+tar xzf braid-<version>-linux-x86_64.tar.gz       # or ...-aarch64.tar.gz
+cd braid-<version>-linux-x86_64
+./install.sh                                       # ~/.local ; or: sudo ./install.sh --prefix /usr/local
+```
+
+You can also run `bin/braid` straight from the extracted folder.
+
+</details>
+
+<details>
+<summary><strong>Runtime requirements and troubleshooting</strong></summary>
+
+Braid draws with the GPU through Vulkan, on X11 or Wayland, so you need a Vulkan driver for your graphics card and these libraries (the `.deb` installs them automatically):
+
+| Distribution | Packages |
+| --- | --- |
+| Debian / Ubuntu | `git libxkbcommon0 libxkbcommon-x11-0 libwayland-client0 libx11-xcb1 libxcb1 libfontconfig1 libvulkan1 mesa-vulkan-drivers` |
+| Fedora | `git libxkbcommon libxkbcommon-x11 libwayland-client libxcb fontconfig vulkan-loader mesa-vulkan-drivers` |
+| Arch | `git libxkbcommon libxkbcommon-x11 wayland libxcb fontconfig vulkan-icd-loader` plus your GPU's Vulkan driver (`vulkan-intel`, `vulkan-radeon` or `nvidia-utils`) |
+
+- **Nothing appears or it exits at once**: run `braid` in a terminal to see the message, and check that `vulkaninfo --summary` (package `vulkan-tools`) lists your GPU. In a virtual machine, enable 3D acceleration or install Mesa's software driver (`mesa-vulkan-drivers`, which includes *lavapipe*).
+- **Wayland problems**: force X11 with `WAYLAND_DISPLAY= braid`.
+- **Missing text or boxes instead of letters**: install a font package, for example `fonts-dejavu` and `fonts-noto-cjk` for Chinese, Japanese and Korean text.
+- **Menu entry does not show up**: run `update-desktop-database ~/.local/share/applications` or log out and in again.
+
+</details>
+
+## Quick start
+
+1. Start Braid and click **Open** (or press `Ctrl/⌘ + O`) to choose a repository folder. You can also pass folders on the command line, one tab each: `braid ~/code/app ~/code/lib`.
+2. Click a commit to see its details and changed files, and a file to see its diff. Right-click a branch, tag, stash or commit for more actions; double-click a branch to check it out.
+3. Use the **WIP** row at the top of the graph to stage changes, write a message and commit. `Ctrl/⌘ + Enter` commits.
+
+### Remote repositories over SSH
+
+Click **Path / SSH…**.
+
+1. **Choose a host.** Your hosts from `~/.ssh/config` and recently opened remote repositories are listed; type to filter, or type `user@host` or `user@host:/path/to/repo`.
+2. **Sign in.** Keys and the ssh-agent are used automatically. If the server needs a password (or key passphrase), Braid asks for it. It is kept in memory only, until you quit.
+3. **Pick the repository.** Browse the remote folders, type to filter them (for example `p` finds `project`), press `Enter` to open a folder, or `Ctrl/⌘ + Enter` to open the folder you are in. Repositories are marked *git repo*.
+
+Braid trusts a host the first time you connect (`StrictHostKeyChecking=accept-new`) and then checks that its key does not change. Password sign-in needs OpenSSH 8.4 or newer.
+
+### Keyboard shortcuts
+
+`Mod` is `⌘` on macOS and `Ctrl` on Windows and Linux.
+
+| Shortcut | Action |
+| --- | --- |
+| `Mod + O` | Open a repository |
+| `Mod + T` / `Mod + W` | New tab / close tab |
+| `Ctrl + Tab` / `Ctrl + Shift + Tab` | Next / previous tab |
+| `Mod + R` | Refresh |
+| `Mod + B` | Show or hide the left panel |
+| `Mod + Shift + B` | Show or hide the details panel on the right |
+| `Mod + Enter` | Commit (or open the current folder in the SSH browser) |
+| `Enter` / `Esc` | Confirm / close a dialog |
+| `Mod + Q` | Quit |
+
+### Where Braid keeps its data
+
+Settings live in `~/.config/braid/` (on Windows `%APPDATA%\braid`): the tabs to restore and the recent remote repositories. Delete the folder to reset. Braid never stores passwords.
+
+## Building from source
+
+You need a recent stable [Rust](https://rustup.rs/) toolchain (the project follows `stable`) and `git`.
+
+```bash
+git clone https://github.com/Vincent-Shih/braid.git
+cd braid
+cargo run --release                 # build and start
+cargo run --release -- ~/code/app   # open a repository straight away
+cargo test                          # run the tests
+```
+
+Platform notes:
+
+- **macOS**: Xcode and its command line tools, including the Metal toolchain (`xcodebuild -downloadComponent MetalToolchain`).
+- **Linux**: a C toolchain and the development packages below.
+  ```bash
+  sudo apt install build-essential pkg-config cmake clang libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev \
+    libx11-xcb-dev libxcb1-dev libxcb-xkb-dev libfontconfig-dev libvulkan-dev libasound2-dev libssl-dev
+  ```
+- **Windows**: Visual Studio Build Tools with the *Desktop development with C++* workload.
+
+### Packaging
+
+The scripts build in release mode and write the installers to `dist/`.
+
+| Script | Produces |
+| --- | --- |
+| `scripts/package-macos.sh` | universal `.dmg` and `.zip` (`native` as argument for this machine only) |
+| `scripts/package-linux.sh` | `.tar.gz` and `.deb` for the machine's architecture |
+| `scripts/package-windows.ps1` | `.zip` and, with [Inno Setup](https://jrsoftware.org/isinfo.php) installed, a setup `.exe` |
+| `scripts/make-icons.sh` | regenerates the icons from `packaging/icon/braid.svg` |
+
+### Publishing a release
+
+1. Update `version` in `Cargo.toml` and move the *Unreleased* notes in [`CHANGELOG.md`](CHANGELOG.md) under the new version.
+2. Build the installers on the matching machines: `scripts/package-macos.sh` (set `SIGN_IDENTITY` and `NOTARY_PROFILE` to sign and notarize), `scripts/package-linux.sh`, and the *windows-build* workflow for Windows.
+3. Write `SHA256SUMS` for the files in `dist/`, tag the commit and create the GitHub Release with them attached.
+
+The *release* workflow can do all of this in the cloud when started by hand from the Actions tab. The download page in [`docs/`](docs/index.html) is served with GitHub Pages and always links the newest release.
+
+## Contributing
+
+Bug reports, ideas and pull requests are welcome. Please open an [issue](../../issues) to discuss larger changes first, run `cargo test` before sending a pull request, and add a line to the *Unreleased* section of the changelog.
+
+## License
+
+[MIT](LICENSE), © 2026 Vincent Shih. Braid is built on [GPUI](https://www.gpui.rs/), the UI framework from the Zed project.

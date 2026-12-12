@@ -1,0 +1,33 @@
+# Build output
+/target/
+/dist/
+
+# macOS / editors / OS junk
+.DS_Store
+.AppleDouble
+.LSOverride
+Thumbs.db
+Desktop.ini
+.idea/
+.vscode/
+*.swp
+*~
+
+# Local packaging leftovers
+*.dmg
+*.pkg
+*.deb
+*.rpm
+*.AppImage
+*.msi
+*.exe
+*.tar.gz
+*.zip
+*.sha256
+SHA256SUMS
+
+# Local settings / secrets
+.env
+.env.*
+*.pem
+*.key

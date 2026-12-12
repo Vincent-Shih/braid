@@ -1,0 +1,192 @@
+name: release
+
+# Fully automatic release: run it by hand from the Actions tab (Run workflow) on a
+# commit whose Cargo.toml version matches the tag you want. It builds every platform
+# in release mode and publishes a GitHub Release. Releases are currently made by hand
+# (see README, "Publishing a release"), so this is not triggered by tags.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  check-version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: v
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if [ "${GITHUB_REF_TYPE}" = "tag" ] && [ "${GITHUB_REF_NAME}" != "v$version" ]; then
+            echo "tag ${GITHUB_REF_NAME} does not match Cargo.toml version $version" >&2
+            exit 1
+          fi
+
+  macos:
+    needs: check-version
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Package (signed and notarized when the Apple secrets are set)
+        env:
+          MACOS_CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+        run: |
+          if [ -n "$MACOS_CERT_P12" ]; then
+            KC="$RUNNER_TEMP/build.keychain-db"; KCPW=$(uuidgen)
+            echo "$MACOS_CERT_P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+            security create-keychain -p "$KCPW" "$KC"
+            security set-keychain-settings -lut 21600 "$KC"
+            security unlock-keychain -p "$KCPW" "$KC"
+            security import "$RUNNER_TEMP/cert.p12" -P "$MACOS_CERT_PASSWORD" -A -t cert -f pkcs12 -k "$KC"
+            security set-key-partition-list -S apple-tool:,apple: -k "$KCPW" "$KC" >/dev/null
+            security list-keychains -d user -s "$KC" login.keychain-db
+            export SIGN_IDENTITY=$(security find-identity -v -p codesigning "$KC" | grep "Developer ID Application" | head -1 | sed 's/.*"\(.*\)".*/\1/')
+            if [ -n "$APPLE_API_KEY_P8" ]; then
+              echo "$APPLE_API_KEY_P8" > "$RUNNER_TEMP/AuthKey.p8"
+              export APPLE_API_KEY_PATH="$RUNNER_TEMP/AuthKey.p8"
+            fi
+          fi
+          ./scripts/package-macos.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: |
+            dist/*.dmg
+            dist/*.zip
+
+  linux:
+    needs: check-version
+    strategy:
+      fail-fast: false
+      matrix:
+        # Built on the oldest supported distribution so the binaries run on glibc 2.35 and newer.
+        os: [ubuntu-22.04, ubuntu-22.04-arm]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: System libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libx11-xcb-dev libxcb1-dev libxcb-xkb-dev libfontconfig-dev libvulkan-dev libasound2-dev libssl-dev
+      - uses: Swatinem/rust-cache@v2
+      - run: ./scripts/package-linux.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-${{ matrix.os }}
+          path: |
+            dist/*.tar.gz
+            dist/*.deb
+
+  windows:
+    needs: check-version
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, windows-11-arm]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install Inno Setup
+        shell: pwsh
+        run: |
+          if (-not (Get-Command iscc -ErrorAction SilentlyContinue)) { choco install innosetup -y --no-progress }
+          $dir = "${env:ProgramFiles(x86)}\Inno Setup 6"
+          if (Test-Path $dir) { $dir | Out-File -Append -Encoding utf8 $env:GITHUB_PATH }
+      - shell: pwsh
+        run: ./scripts/package-windows.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-${{ matrix.os }}
+          path: |
+            dist/*.zip
+            dist/*-setup.exe
+
+  publish:
+    needs: [check-version, macos, linux, windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - name: Checksums
+        working-directory: artifacts
+        run: sha256sum * > SHA256SUMS && cat SHA256SUMS
+      - name: Release notes
+        env:
+          VERSION: ${{ needs.check-version.outputs.version }}
+          REPO: ${{ github.repository }}
+        run: |
+          {
+            echo '<div align="center">'
+            echo '  <h1>Braid</h1>'
+            echo '  <p><em>A fast, native Git client built with Rust and GPUI.</em></p>'
+            echo '</div>'
+            echo
+            echo '### Changelog'
+            echo
+            # the matching section of CHANGELOG.md, without its heading
+            awk -v v="$VERSION" '
+              $0 ~ "^## \\[" v "\\]" { on = 1; next }
+              on && /^## \[/ { exit }
+              on { print }
+            ' CHANGELOG.md
+            echo
+            echo '### Downloads'
+            echo
+            echo '| Platform | File |'
+            echo '| --- | --- |'
+            echo "| macOS (Apple Silicon + Intel) | \`Braid-$VERSION-macos-universal.dmg\` |"
+            echo "| Windows x64 / ARM64 | \`Braid-$VERSION-windows-x86_64-setup.exe\` / \`Braid-$VERSION-windows-arm64-setup.exe\` |"
+            echo "| Linux x86_64 / arm64 | \`braid-$VERSION-linux-x86_64.tar.gz\` / \`braid-$VERSION-linux-aarch64.tar.gz\` |"
+            echo "| Debian / Ubuntu | \`braid_${VERSION}_amd64.deb\` / \`braid_${VERSION}_arm64.deb\` |"
+            echo
+            echo "Verify downloads with \`SHA256SUMS\`. Install guide: https://github.com/$REPO#installation"
+          } > notes.md
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.check-version.outputs.version }}
+        run: |
+          gh release create "v$VERSION" artifacts/* \
+            --title "Braid $VERSION" --notes-file notes.md --verify-tag
+
+  homebrew:
+    # Updates the Homebrew tap. Needs a repository secret named TAP_TOKEN: a token
+    # with write access to Vincent-Shih/homebrew-braid. Skipped when it is not set.
+    needs: [check-version, publish]
+    runs-on: ubuntu-latest
+    env:
+      TAP_TOKEN: ${{ secrets.TAP_TOKEN }}
+      VERSION: ${{ needs.check-version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Update the cask
+        if: env.TAP_TOKEN != ''
+        run: |
+          curl -fsSL -o braid.zip "https://github.com/${{ github.repository }}/releases/download/v$VERSION/Braid-$VERSION-macos-universal.zip"
+          SHA=$(sha256sum braid.zip | cut -d' ' -f1)
+          git clone "https://x-access-token:$TAP_TOKEN@github.com/Vincent-Shih/homebrew-braid.git" tap
+          mkdir -p tap/Casks
+          sed -e "s/VERSION/$VERSION/" -e "s/SHA256/$SHA/" packaging/homebrew/braid.rb > tap/Casks/braid.rb
+          cd tap
+          git config user.name "braid-release"
+          git config user.email "actions@users.noreply.github.com"
+          git add Casks/braid.rb
+          git diff --cached --quiet || git commit -m "braid $VERSION"
+          git push

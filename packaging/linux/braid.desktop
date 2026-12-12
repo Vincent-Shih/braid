@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Braid
+GenericName=Git Client
+Comment=A fast, native Git client with a commit graph
+Exec=braid %F
+Icon=braid
+Terminal=false
+Categories=Development;RevisionControl;
+Keywords=git;version control;commit;branch;graph;diff;merge;
+StartupWMClass=braid
+StartupNotify=true

@@ -1,0 +1,36 @@
+# Changelog
+
+All notable changes to Braid are documented here.
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
+adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+### Added
+- Homebrew cask (`brew install --cask Vincent-Shih/braid/braid`), updated automatically on each release.
+- macOS builds are signed with a Developer ID and notarized by Apple when the release secrets are configured.
+
+## [0.1.0] - 2026-12-12
+
+First public release.
+
+### Added
+- **Commit graph** with colour-coded lanes, merge curves and ref badges (local branches, remotes,
+  tags, `HEAD`); merge commits are dimmed and a local branch and its remote are shown as one badge.
+- **Git operations**: fetch, pull, push, checkout, create / delete branches and tags, merge,
+  rebase, cherry-pick, revert, reset, stash (push / pop / apply / drop), stage / unstage /
+  discard, commit with a multi-line description, amend.
+- **In-app merge conflict resolver**: side-by-side *ours* / *theirs*, accept either side, both,
+  both reversed or hand-edit each conflict, then *Save & stage*; whole-file take ours / theirs;
+  *Continue* and *Abort* for merge, rebase, cherry-pick and revert.
+- **Diff viewer** with horizontal scrolling so long lines are never cut off.
+- **Multiple repositories** open at once in tabs, local and remote; open tabs are restored on start.
+- **SSH remote repositories**: pick a host from `~/.ssh/config`, type to filter, enter a password
+  when the server asks for one, then browse remote folders with type-to-filter. Recently opened
+  remote repositories are remembered.
+- **Collapsible side panels** (`Ctrl/⌘ + B` and `Ctrl/⌘ + Shift + B`) and always-visible scrollbars.
+- Native menus, an Input Method Editor (IME) friendly text field, and a dark theme.
+- Prebuilt packages for macOS (universal), Linux (x86_64, arm64) and Windows (x86_64, arm64).
+
+[Unreleased]: https://github.com/Vincent-Shih/braid/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/Vincent-Shih/braid/releases/tag/v0.1.0
