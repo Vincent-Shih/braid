@@ -37,6 +37,7 @@ Name: "desktopicon"; Description: "Create a desktop shortcut"; Flags: unchecked
 Source: "..\..\target\release\braid.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\icon\braid.ico"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\THIRD-PARTY-LICENSES.md"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\Braid"; Filename: "{app}\braid.exe"; IconFilename: "{app}\braid.ico"

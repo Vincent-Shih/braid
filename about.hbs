@@ -1,0 +1,28 @@
+# Third-party licenses
+
+Braid is released under the MIT license (see `LICENSE`). It is built from the open-source
+components below, each under its own license. This file is generated with
+[`cargo about`](https://github.com/EmbarkStudios/cargo-about); to refresh it run
+`scripts/third-party-licenses.sh`.
+
+## Summary
+
+{{#each overview}}
+- {{{name}}} ({{count}} crates)
+{{/each}}
+
+{{#each licenses}}
+---
+
+## {{{name}}}
+
+Used by:
+{{#each used_by}}
+- {{{crate.name}}} {{crate.version}}{{#if crate.repository}} — {{{crate.repository}}}{{/if}}
+{{/each}}
+
+```text
+{{{text}}}
+```
+
+{{/each}}

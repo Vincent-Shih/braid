@@ -27,6 +27,7 @@ stage() {
     install -Dm644 "packaging/icon/braid-$s.png" "$root$prefix/share/icons/hicolor/${s}x${s}/apps/braid.png"
   done
   install -Dm644 LICENSE "$root$prefix/share/doc/braid/LICENSE"
+  install -Dm644 THIRD-PARTY-LICENSES.md "$root$prefix/share/doc/braid/THIRD-PARTY-LICENSES.md"
 }
 
 # --- tarball ---
@@ -34,7 +35,7 @@ NAME="braid-$VERSION-linux-$ARCH"
 TMP=$(mktemp -d)
 stage "$TMP/$NAME" ""
 install -m755 install.sh "$TMP/$NAME/install.sh"
-cp LICENSE README.md "$TMP/$NAME/"
+cp LICENSE THIRD-PARTY-LICENSES.md README.md "$TMP/$NAME/"
 tar -C "$TMP" -czf "$DIST/$NAME.tar.gz" "$NAME"
 rm -rf "$TMP"
 

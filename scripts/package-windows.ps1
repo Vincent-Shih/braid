@@ -16,7 +16,7 @@ $name = "braid-$version-windows-$arch"
 $stage = Join-Path ([System.IO.Path]::GetTempPath()) $name
 Remove-Item -Recurse -Force $stage -ErrorAction SilentlyContinue
 New-Item -ItemType Directory $stage | Out-Null
-Copy-Item target\release\braid.exe, LICENSE, README.md $stage
+Copy-Item target\release\braid.exe, LICENSE, THIRD-PARTY-LICENSES.md, README.md $stage
 Remove-Item "dist\$name.zip" -ErrorAction SilentlyContinue
 Compress-Archive -Path "$stage\*" -DestinationPath "dist\$name.zip"
 

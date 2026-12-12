@@ -201,4 +201,6 @@ Bug reports, ideas and pull requests are welcome. Please open an [issue](../../i
 
 ## License
 
-[MIT](LICENSE), © 2026 Vincent Shih. Braid is built on [GPUI](https://www.gpui.rs/), the UI framework from the Zed project.
+[MIT](LICENSE), © 2026 Vincent Shih.
+
+Braid is built on [GPUI](https://www.gpui.rs/), the Rust UI framework from the team behind the [Zed](https://zed.dev) editor (Braid is an independent project and is not affiliated with Zed). It also uses many other open-source libraries; their licenses are listed in [THIRD-PARTY-LICENSES.md](THIRD-PARTY-LICENSES.md), which is included in every download.
