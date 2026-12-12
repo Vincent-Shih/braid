@@ -7,6 +7,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Added
+- Homebrew tap: `brew install --cask Vincent-Shih/braid/braid`.
 - `THIRD-PARTY-LICENSES.md` lists the licenses of all bundled libraries and ships with every installer.
 - macOS builds are signed with a Developer ID and notarized by Apple when the release secrets are configured.
 
