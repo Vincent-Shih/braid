@@ -1,0 +1,209 @@
+<div align="center">
+  <img src="docs/img/icon.png" alt="Braid" width="120" height="120">
+  <h1>Braid</h1>
+  <p><b>快速的原生 Git 圖形介面，附彩色提交圖。</b><br>
+  以 Rust 與 <a href="https://www.gpui.rs/">GPUI</a> 打造。支援 macOS、Windows、Linux，Intel/AMD 與 ARM 皆可。</p>
+  <p>
+    <a href="../../releases/latest"><img src="https://img.shields.io/github/v/release/Vincent-Shih/braid?label=version&style=flat-square" alt="Version"></a>
+    <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg?style=flat-square" alt="License"></a>
+    <img src="https://img.shields.io/badge/platforms-macOS%20%C2%B7%20Windows%20%C2%B7%20Linux-lightgrey?style=flat-square" alt="Platforms">
+    <img src="https://img.shields.io/badge/built%20with-Rust%20%2B%20GPUI-orange?style=flat-square" alt="Rust and GPUI">
+    <a href="../../actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/Vincent-Shih/braid/ci.yml?branch=main&style=flat-square&label=ci" alt="CI"></a>
+  </p>
+  <p><a href="../../releases/latest"><b>下載</b></a> · <a href="#安裝">安裝</a> · <a href="CHANGELOG.md">更新紀錄</a> · <a href="#從原始碼編譯">從原始碼編譯</a> · <a href="README.md">English</a></p>
+</div>
+
+<p align="center">
+  <img src="docs/img/hero.png" alt="Braid 顯示含分支、標籤與遠端的提交圖" width="1000">
+</p>
+
+## 功能
+
+- **看得懂的提交圖**：彩色分線、流暢的合併曲線，以及玻璃質感的徽章，標示本機分支、遠端、標籤與 `HEAD`。主幹固定在第一條線，合併提交會變淡，分支與它的遠端副本合併成同一個徽章。
+- **日常 Git 一鍵完成**：fetch、pull、push、checkout（包含遠端分支與單一提交）、建立與刪除分支和標籤、merge、rebase、cherry-pick、revert、reset、stash、stage、unstage、discard，以及可多行說明與 amend 的 commit。
+- **在程式內解決合併衝突**：*我方*與*對方*並排顯示。可選用任一邊、兩邊都要、兩邊反序，或手動編輯結果，一鍵加入暫存，再對 merge、rebase、cherry-pick 或 revert 按*繼續*或*中止*。
+- **SSH 遠端**：從 `~/.ssh/config` 挑選主機、輸入即時過濾、伺服器要求時輸入密碼，接著瀏覽遠端資料夾，像本機一樣開啟儲存庫。
+- **多個儲存庫，一個視窗**：本機與遠端儲存庫用分頁並排開啟，下次啟動時分頁會自動還原。
+- **差異內容不會被截斷**：過長的行可以橫向捲動，每個可捲動的區域都有捲軸。
+- **可收合的面板**、原生選單、完整支援中日韓輸入法（IME），以及深色主題。
+- **小而快**：單一原生執行檔約 12 MB，由 GPU 繪製，一般儲存庫約佔用 120 MB 記憶體。
+- **使用你已安裝的 Git**：Braid 直接呼叫你的 `git`，所以 hooks、設定與行為都和終端機一致。
+
+## 安裝
+
+到[最新版本](../../releases/latest)下載你的系統適用的檔案，或使用下面的指令。每個版本都附有 `SHA256SUMS` 校驗檔。
+
+| 平台 | 架構 | 下載檔案 |
+| --- | --- | --- |
+| macOS 11 以上 | Apple Silicon 與 Intel（通用版） | `Braid-<版本>-macos-universal.dmg` |
+| Windows 10 / 11 | x86-64、ARM64 | `Braid-<版本>-windows-<架構>-setup.exe`，或免安裝的 `.zip` |
+| Linux（glibc 2.35 以上） | x86-64、ARM64 | `braid_<版本>_<架構>.deb` 或 `braid-<版本>-linux-<架構>.tar.gz` |
+
+> Windows 版目前還在測試，v0.1.0 尚未附上，會在後續版本提供。
+
+你還需要在 `PATH` 中有 `git`。使用遠端儲存庫時另外需要 OpenSSH 用戶端（`ssh`）。
+
+### macOS
+
+用 [Homebrew](https://brew.sh) 安裝：
+
+```bash
+brew install --cask Vincent-Shih/braid/braid
+```
+
+或打開 `.dmg`，把 **Braid** 拖進「應用程式」，也可以執行：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Vincent-Shih/braid/main/install.sh | sh
+```
+
+Braid 已用 Apple Developer ID 簽章並經 Apple 公證，可以直接開啟，不需要額外步驟。
+
+### Windows
+
+執行 `Braid-<版本>-windows-<架構>-setup.exe`，或解壓縮免安裝的 `.zip` 後執行 `braid.exe`。Intel/AMD 電腦選 *x86_64*，ARM 電腦選 *arm64*。若 SmartScreen 警告「未知的發行者」，請按**其他資訊 → 仍要執行**。
+
+### Linux
+
+<details open>
+<summary><strong>Debian、Ubuntu 與衍生版</strong></summary>
+
+```bash
+sudo apt install ./braid_<版本>_amd64.deb      # ARM 請用 _arm64.deb
+```
+
+`apt` 會自動安裝 Braid 需要的函式庫。可從應用程式選單啟動，或在終端機執行 `braid`。移除用 `sudo apt remove braid`。
+
+</details>
+
+<details>
+<summary><strong>任何發行版：安裝指令</strong></summary>
+
+安裝到 `~/.local`（不需要 root），並加入選單項目與圖示：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Vincent-Shih/braid/main/install.sh | sh
+```
+
+加上 `--prefix /usr/local`（搭配 `sudo`）可安裝到系統目錄，`--version 0.1.0` 指定版本，`--uninstall` 解除安裝。請確認 `~/.local/bin` 在你的 `PATH` 中。
+
+</details>
+
+<details>
+<summary><strong>任何發行版：tarball</strong></summary>
+
+```bash
+tar xzf braid-<版本>-linux-x86_64.tar.gz       # 或 ...-aarch64.tar.gz
+cd braid-<版本>-linux-x86_64
+./install.sh                                    # 安裝到 ~/.local；或：sudo ./install.sh --prefix /usr/local
+```
+
+也可以直接執行解壓縮後資料夾裡的 `bin/braid`。
+
+</details>
+
+<details>
+<summary><strong>執行需求與疑難排解</strong></summary>
+
+Braid 透過 Vulkan 用 GPU 繪圖，可在 X11 或 Wayland 上執行，所以需要你的顯示卡有 Vulkan 驅動程式，以及下列函式庫（`.deb` 會自動安裝）：
+
+| 發行版 | 套件 |
+| --- | --- |
+| Debian / Ubuntu | `git libxkbcommon0 libxkbcommon-x11-0 libwayland-client0 libx11-xcb1 libxcb1 libfontconfig1 libvulkan1 mesa-vulkan-drivers` |
+| Fedora | `git libxkbcommon libxkbcommon-x11 libwayland-client libxcb fontconfig vulkan-loader mesa-vulkan-drivers` |
+| Arch | `git libxkbcommon libxkbcommon-x11 wayland libxcb fontconfig vulkan-icd-loader`，再加上你顯示卡的 Vulkan 驅動（`vulkan-intel`、`vulkan-radeon` 或 `nvidia-utils`） |
+
+- **沒有出現視窗或立刻結束**：在終端機執行 `braid` 看錯誤訊息，並用 `vulkaninfo --summary`（套件 `vulkan-tools`）確認列得出你的顯示卡。在虛擬機器裡請開啟 3D 加速，或安裝 Mesa 的軟體驅動（`mesa-vulkan-drivers`，內含 *lavapipe*）。
+- **Wayland 有問題**：用 `WAYLAND_DISPLAY= braid` 強制使用 X11。
+- **文字消失或變成方框**：安裝字型套件，例如中日韓文字可裝 `fonts-dejavu` 與 `fonts-noto-cjk`。
+- **選單裡找不到 Braid**：執行 `update-desktop-database ~/.local/share/applications`，或登出再登入。
+
+</details>
+
+## 快速上手
+
+1. 啟動 Braid，按 **Open**（或按 `Ctrl/⌘ + O`）選擇儲存庫資料夾。也可以在命令列一次開多個，每個資料夾一個分頁：`braid ~/code/app ~/code/lib`。
+2. 點一個提交可查看詳細資料與變更的檔案，點檔案可看差異。對分支、標籤、stash 或提交按右鍵有更多操作；對分支連點兩下可 checkout。
+3. 用圖最上方的 **WIP** 列來 stage 變更、寫訊息並 commit，`Ctrl/⌘ + Enter` 送出提交。
+
+### 透過 SSH 開啟遠端儲存庫
+
+按 **Path / SSH…**。
+
+1. **選擇主機**：列出 `~/.ssh/config` 裡的主機與最近開啟過的遠端儲存庫；可直接輸入過濾，或輸入 `user@host`、`user@host:/path/to/repo`。
+2. **登入**：自動使用金鑰與 ssh-agent。伺服器要求密碼（或金鑰密語）時，Braid 會詢問；密碼只留在記憶體，結束程式即消失。
+3. **選擇儲存庫**：瀏覽遠端資料夾並輸入過濾（例如輸入 `p` 找到 `project`），按 `Enter` 進入資料夾，按 `Ctrl/⌘ + Enter` 開啟目前所在的資料夾。是儲存庫的資料夾會標示為 *git repo*。
+
+Braid 第一次連線時會信任該主機（`StrictHostKeyChecking=accept-new`），之後若主機金鑰改變會拒絕連線。密碼登入需要 OpenSSH 8.4 以上。
+
+### 快捷鍵
+
+`Mod` 在 macOS 是 `⌘`，在 Windows 與 Linux 是 `Ctrl`。
+
+| 快捷鍵 | 功能 |
+| --- | --- |
+| `Mod + O` | 開啟儲存庫 |
+| `Mod + T` / `Mod + W` | 新增分頁 / 關閉分頁 |
+| `Ctrl + Tab` / `Ctrl + Shift + Tab` | 下一個 / 上一個分頁 |
+| `Mod + R` | 重新整理 |
+| `Mod + B` | 顯示或隱藏左側面板 |
+| `Mod + Shift + B` | 顯示或隱藏右側詳細資料面板 |
+| `Mod + Enter` | 提交（在 SSH 瀏覽器中則是開啟目前資料夾） |
+| `Enter` / `Esc` | 確認 / 關閉對話框 |
+| `Mod + Q` | 結束 |
+
+### 資料存放位置
+
+設定放在 `~/.config/braid/`（Windows 是 `%APPDATA%\braid`），內容是要還原的分頁與最近開啟的遠端儲存庫。刪除這個資料夾即可重置。Braid 不會儲存密碼。
+
+## 從原始碼編譯
+
+需要較新的穩定版 [Rust](https://rustup.rs/)（專案跟隨 `stable`）與 `git`。
+
+```bash
+git clone https://github.com/Vincent-Shih/braid.git
+cd braid
+cargo run --release                 # 編譯並啟動
+cargo run --release -- ~/code/app   # 啟動並直接開啟儲存庫
+cargo test                          # 執行測試
+```
+
+各平台注意事項：
+
+- **macOS**：需要 Xcode 與命令列工具，包含 Metal 工具鏈（`xcodebuild -downloadComponent MetalToolchain`）。
+- **Linux**：需要 C 工具鏈與下列開發套件。
+  ```bash
+  sudo apt install build-essential pkg-config cmake clang libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev \
+    libx11-xcb-dev libxcb1-dev libxcb-xkb-dev libfontconfig-dev libvulkan-dev libasound2-dev libssl-dev
+  ```
+- **Windows**：需要 Visual Studio Build Tools，並安裝「使用 C++ 的桌面開發」工作負載。
+
+### 打包
+
+這些腳本以 release 模式編譯，並把安裝檔放到 `dist/`。
+
+| 腳本 | 產出 |
+| --- | --- |
+| `scripts/package-macos.sh` | 通用版 `.dmg` 與 `.zip`（加參數 `native` 則只編這台機器的架構） |
+| `scripts/package-linux.sh` | 這台機器架構的 `.tar.gz` 與 `.deb` |
+| `scripts/package-windows.ps1` | `.zip`；若已安裝 [Inno Setup](https://jrsoftware.org/isinfo.php)，還會產生安裝程式 `.exe` |
+| `scripts/make-icons.sh` | 由 `packaging/icon/braid.svg` 重新產生圖示 |
+| `scripts/third-party-licenses.sh` | 重新產生 `THIRD-PARTY-LICENSES.md` |
+
+### 發佈新版本
+
+1. 更新 `Cargo.toml` 的 `version`，並把 [`CHANGELOG.md`](CHANGELOG.md) 的 *Unreleased* 內容移到新版本之下。
+2. 在對應的機器上打包：`scripts/package-macos.sh`（設定 `SIGN_IDENTITY` 與 `NOTARY_PROFILE` 以簽章並公證）、`scripts/package-linux.sh`，Windows 則使用 *windows-build* 工作流程。
+3. 為 `dist/` 裡的檔案產生 `SHA256SUMS`，替 commit 打上 tag，並建立附上這些檔案的 GitHub Release。
+
+在 Actions 頁面手動啟動 *release* 工作流程，也可以在雲端完成這些步驟。[`docs/`](docs/index.html) 裡的下載頁由 GitHub Pages 提供，永遠連到最新版本。
+
+## 參與貢獻
+
+歡迎回報問題、提出想法與送出 Pull Request。較大的變更請先開 [issue](../../issues) 討論，送出前請先執行 `cargo test`，並在更新紀錄的 *Unreleased* 區段加一行說明。
+
+## 授權
+
+[MIT](LICENSE)，© 2026 Vincent Shih。
+
+Braid 以 [GPUI](https://www.gpui.rs/) 打造，這是 [Zed](https://zed.dev) 編輯器團隊開發的 Rust UI 框架（Braid 是獨立專案，與 Zed 沒有隸屬關係）。專案也使用許多其他開源函式庫，它們的授權列在 [THIRD-PARTY-LICENSES.md](THIRD-PARTY-LICENSES.md)，每個下載檔都會附上。

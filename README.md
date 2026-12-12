@@ -10,7 +10,7 @@
     <img src="https://img.shields.io/badge/built%20with-Rust%20%2B%20GPUI-orange?style=flat-square" alt="Rust and GPUI">
     <a href="../../actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/Vincent-Shih/braid/ci.yml?branch=main&style=flat-square&label=ci" alt="CI"></a>
   </p>
-  <p><a href="../../releases/latest"><b>Download</b></a> · <a href="#installation">Install</a> · <a href="CHANGELOG.md">Changelog</a> · <a href="#building-from-source">Build from source</a></p>
+  <p><a href="../../releases/latest"><b>Download</b></a> · <a href="#installation">Install</a> · <a href="CHANGELOG.md">Changelog</a> · <a href="#building-from-source">Build from source</a> · <a href="README.zh-TW.md">繁體中文</a></p>
 </div>
 
 <p align="center">
@@ -38,6 +38,8 @@ Download the file for your system from the [latest release](../../releases/lates
 | macOS 11+ | Apple Silicon and Intel (universal) | `Braid-<version>-macos-universal.dmg` |
 | Windows 10 / 11 | x86-64, ARM64 | `Braid-<version>-windows-<arch>-setup.exe`, or the portable `.zip` |
 | Linux (glibc 2.35+) | x86-64, ARM64 | `braid_<version>_<arch>.deb` or `braid-<version>-linux-<arch>.tar.gz` |
+
+> The Windows installers are still being tested and are not part of v0.1.0; they will be attached to a later release.
 
 You also need `git` on your `PATH`. Remote repositories additionally need an OpenSSH client (`ssh`).
 
