@@ -10,7 +10,7 @@
     <img src="https://img.shields.io/badge/built%20with-Rust%20%2B%20GPUI-orange?style=flat-square" alt="Rust and GPUI">
     <a href="../../actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/Vincent-Shih/braid/ci.yml?branch=main&style=flat-square&label=ci" alt="CI"></a>
   </p>
-  <p><a href="../../releases/latest"><b>下載</b></a> · <a href="#安裝">安裝</a> · <a href="CHANGELOG.md">更新紀錄</a> · <a href="#從原始碼編譯">從原始碼編譯</a> · <a href="README.md">English</a></p>
+  <p><a href="https://vincent-shih.github.io/braid/zh-TW/"><b>官方網站</b></a> · <a href="../../releases/latest"><b>下載</b></a> · <a href="#安裝">安裝</a> · <a href="CHANGELOG.md">更新紀錄</a> · <a href="#從原始碼編譯">從原始碼編譯</a> · <a href="README.md">English</a></p>
 </div>
 
 <p align="center">
