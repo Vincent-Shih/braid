@@ -321,6 +321,7 @@ impl Render for RepoView {
             .key_context("Root")
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &OpenRepo, w, cx| this.open_dialog(w, cx)))
+            .on_action(cx.listener(|this, _: &CloneRepo, w, cx| this.open_clone_dialog(w, cx)))
             .on_action(cx.listener(|this, _: &Refresh, w, cx| this.reload(w, cx)))
             .on_action(cx.listener(|this, _: &ToggleDetail, _, cx| {
                 this.detail_hidden = !this.detail_hidden;
@@ -353,6 +354,7 @@ impl Render for RepoView {
             .children(self.menu_overlay(viewport, cx))
             .children(self.prompt_overlay(cx))
             .children(self.picker_overlay(cx))
+            .children(self.git_missing_overlay(cx))
     }
 }
 
@@ -372,8 +374,9 @@ impl RepoView {
                     .px_6()
                     .on_click(cx.listener(|this, _, w, cx| this.open_dialog(w, cx))),
             )
+            .child(button("welcome-clone", format!("Clone Repository…  {MOD}\u{21e7}O")).on_click(cx.listener(|this, _, w, cx| this.open_clone_dialog(w, cx))))
             .child(button("welcome-remote", "Open by path / SSH address…").on_click(cx.listener(|this, _, w, cx| this.open_remote_dialog(w, cx))))
-            .child(div().text_size(px(11.)).text_color(theme::faint()).child("Remote repos use your ssh keys / ssh-agent / ~/.ssh/config (no password prompts)."))
+            .child(div().text_size(px(11.)).text_color(theme::faint()).child("Remote repos use your ssh keys, ssh-agent and ~/.ssh/config, and ask for a password when the server needs one."))
     }
 
     fn toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -416,6 +419,7 @@ impl RepoView {
             })
             .child(button("tb-open", "Open").on_click(cx.listener(|this, _, w, cx| this.open_dialog(w, cx))))
             .child(button("tb-remote", "Path / SSH…").on_click(cx.listener(|this, _, w, cx| this.open_remote_dialog(w, cx))))
+            .child(button("tb-clone", "Clone…").on_click(cx.listener(|this, _, w, cx| this.open_clone_dialog(w, cx))))
             .when(has, |d| {
                 d.child(
                     div()
@@ -1681,6 +1685,18 @@ impl RepoView {
         };
         let danger = matches!(&p.kind, PromptKind::Confirm { .. });
         let is_open_path = matches!(&p.kind, PromptKind::OpenRemote);
+        let is_clone = matches!(&p.kind, PromptKind::Clone);
+        let clone_preview = if is_clone {
+            let name = git::repo_name_from_url(self.prompt_input.read(cx).text());
+            let dir = self.clone_dest_input.read(cx).text().trim().to_string();
+            if name.is_empty() || dir.is_empty() {
+                String::new()
+            } else {
+                format!("Will create {}", crate::remote::expand_tilde(&dir).join(name).display())
+            }
+        } else {
+            String::new()
+        };
         let mut ok = div()
             .id("prompt-ok")
             .px_4()
@@ -1710,7 +1726,7 @@ impl RepoView {
                 .on_mouse_down(MouseButton::Left, cx.listener(|this, _, w, cx| this.close_prompt(w, cx)))
                 .child(
                     div()
-                        .w(px(420.))
+                        .w(px(if is_clone { 560. } else { 420. }))
                         .p_4()
                         .flex()
                         .flex_col()
@@ -1726,6 +1742,29 @@ impl RepoView {
                             Some(t) => d.child(div().text_color(theme::dim()).child(t)),
                             None => d
                                 .child(self.prompt_input.clone())
+                                .when(is_clone, |d| {
+                                    d.child(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .gap_1()
+                                            .child(div().text_size(px(11.)).text_color(theme::dim()).child("Clone into folder"))
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .gap_2()
+                                                    .child(div().flex_1().child(self.clone_dest_input.clone()))
+                                                    .child(button("clone-browse", "Browse…").on_click(cx.listener(|this, _, w, cx| this.browse_clone_dest(w, cx)))),
+                                            )
+                                            .child(div().h(px(16.)).text_size(px(11.)).text_color(theme::faint()).child(clone_preview.clone()))
+                                            .child(
+                                                div()
+                                                    .text_size(px(11.))
+                                                    .text_color(theme::dim())
+                                                    .child("HTTPS or SSH address. Sign-in uses your SSH keys / ssh-agent or your git credential helper."),
+                                            ),
+                                    )
+                                })
                                 .when(is_open_path, |d| {
                                     d.child(
                                         div()
@@ -1750,6 +1789,82 @@ impl RepoView {
                                 .gap_2()
                                 .child(button("prompt-cancel", "Cancel").on_click(cx.listener(|this, _, w, cx| this.close_prompt(w, cx))))
                                 .child(ok),
+                        ),
+                ),
+        )
+    }
+
+    /// Shown at startup when `git` cannot be run: explains how to install it.
+    fn git_missing_overlay(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        if !self.git_missing {
+            return None;
+        }
+        let cmds: &[&str] = if cfg!(target_os = "macos") {
+            &["xcode-select --install", "brew install git"]
+        } else if cfg!(target_os = "windows") {
+            &["winget install --id Git.Git -e", "or download the installer from git-scm.com"]
+        } else {
+            &["sudo apt install git        (Debian, Ubuntu)", "sudo dnf install git        (Fedora)", "sudo pacman -S git         (Arch)"]
+        };
+        Some(
+            div()
+                .absolute()
+                .size_full()
+                .occlude()
+                .bg(rgba(0x000000aa))
+                .flex()
+                .items_start()
+                .justify_center()
+                .pt(px(120.))
+                .child(
+                    div()
+                        .w(px(520.))
+                        .p_5()
+                        .flex()
+                        .flex_col()
+                        .gap_3()
+                        .rounded_lg()
+                        .bg(theme::panel())
+                        .border_1()
+                        .border_color(theme::border())
+                        .shadow_lg()
+                        .child(div().font_weight(FontWeight::BOLD).text_size(px(16.)).child("Git is not installed"))
+                        .child(div().text_color(theme::dim()).child(
+                            "Braid uses the git command on this computer to work with repositories, and could not find it. Install Git, then press \"Check again\".",
+                        ))
+                        .child(
+                            div()
+                                .p_3()
+                                .rounded_md()
+                                .bg(theme::bg())
+                                .border_1()
+                                .border_color(theme::border())
+                                .font_family(MONO)
+                                .text_size(px(12.))
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .children(cmds.iter().map(|c| div().child(c.to_string()))),
+                        )
+                        .child(div().text_size(px(11.)).text_color(theme::faint()).child(
+                            "Repositories on an SSH server do not need Git on this computer, so you can still continue without it.",
+                        ))
+                        .child(
+                            div()
+                                .flex()
+                                .justify_end()
+                                .gap_2()
+                                .child(button("git-continue", "Continue without Git").on_click(cx.listener(|this, _, _, cx| {
+                                    this.git_missing = false;
+                                    cx.notify();
+                                })))
+                                .child(button("git-download", "Download Git").on_click(cx.listener(|_, _, _, cx| {
+                                    cx.open_url("https://git-scm.com/downloads");
+                                })))
+                                .child(primary_button("git-recheck", "Check again", true).px_4().on_click(cx.listener(|this, _, _, cx| {
+                                    this.git_missing = git::git_version().is_none();
+                                    cx.notify();
+                                }))),
                         ),
                 ),
         )

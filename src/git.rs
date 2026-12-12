@@ -1084,6 +1084,53 @@ fn unstage(repo: &Loc, paths: &[String]) -> Result<String> {
 
 // ───────────────────────────── tests ─────────────────────────────
 
+/// `git --version`, or `None` when git is missing or cannot be run.
+pub fn git_version() -> Option<String> {
+    let out = quiet(Command::new("git").arg("--version")).output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+/// The folder name `git clone` would pick for a URL or path:
+/// `https://host/owner/repo.git`, `git@host:owner/repo.git`, `/srv/repo/` all give `repo`.
+pub fn repo_name_from_url(url: &str) -> String {
+    let t = url.trim().trim_end_matches(['/', '\\']);
+    let t = t.strip_suffix(".git").unwrap_or(t);
+    t.rsplit(['/', '\\', ':']).next().unwrap_or("").trim().to_string()
+}
+
+/// Clones `url` into `dest` (which must not exist yet or be empty). Never prompts: credentials
+/// must come from an SSH key / agent or a git credential helper.
+pub fn clone_repo(url: &str, dest: &Path) -> Result<()> {
+    let mut cmd = Command::new("git");
+    cmd.args(["clone", "--", url])
+        .arg(dest)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GCM_INTERACTIVE", "never")
+        .stdin(Stdio::null());
+    if std::env::var_os("GIT_SSH_COMMAND").is_none() {
+        cmd.env("GIT_SSH_COMMAND", "ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new");
+    }
+    let out = quiet(&mut cmd)
+        .output()
+        .map_err(|e| anyhow!("failed to run git (is it installed and on PATH?): {e}"))?;
+    if out.status.success() {
+        return Ok(());
+    }
+    let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+    let lower = err.to_lowercase();
+    let hint = if lower.contains("could not read username") || lower.contains("authentication failed") || lower.contains("terminal prompts disabled") {
+        "\nHTTPS sign-in needs a git credential helper (for example Git Credential Manager or `gh auth setup-git`), or use the SSH address instead."
+    } else if lower.contains("permission denied (publickey") || lower.contains("host key verification failed") {
+        "\nSSH sign-in uses your keys and ssh-agent: add your key (`ssh-add`) and make sure it is registered with the host."
+    } else {
+        ""
+    };
+    bail!("{}{hint}", if err.is_empty() { "git clone failed".to_string() } else { err })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1371,5 +1418,40 @@ mod tests {
         Op::Continue(RepoState::Merge).execute(&loc).unwrap();
         assert_eq!(fs::read_to_string(dir.join("f")).unwrap(), "merged by hand\n");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn repo_names_from_urls() {
+        for (u, n) in [
+            ("https://github.com/Vincent-Shih/braid.git", "braid"),
+            ("https://github.com/Vincent-Shih/braid", "braid"),
+            ("https://github.com/Vincent-Shih/braid/", "braid"),
+            ("git@github.com:Vincent-Shih/braid.git", "braid"),
+            ("ssh://git@host:2222/srv/git/app.git", "app"),
+            ("/srv/git/app/", "app"),
+            ("C:\\work\\app.git", "app"),
+            ("  https://example.com/a/b.git  ", "b"),
+            ("", ""),
+        ] {
+            assert_eq!(repo_name_from_url(u), n, "{u}");
+        }
+    }
+
+    #[test]
+    fn clone_from_a_local_repository() {
+        let src = temp_repo("clone-src");
+        fs::write(src.join("a.txt"), "hello\n").unwrap();
+        sh(&src, &["add", "-A"]);
+        sh(&src, &["commit", "-q", "-m", "first"]);
+        let dest = std::env::temp_dir().join(format!("braid-test-clone-dest-{}", std::process::id())).join("copy");
+        let _ = fs::remove_dir_all(dest.parent().unwrap());
+        clone_repo(&src.to_string_lossy(), &dest).unwrap();
+        assert_eq!(fs::read_to_string(dest.join("a.txt")).unwrap(), "hello\n");
+        // Cloning into a non-empty folder fails with git's message.
+        assert!(clone_repo(&src.to_string_lossy(), &dest).is_err());
+        // A URL that cannot exist fails instead of hanging on a prompt.
+        let bad = dest.parent().unwrap().join("bad");
+        assert!(clone_repo("/definitely/not/a/repo", &bad).is_err());
+        let _ = fs::remove_dir_all(dest.parent().unwrap());
     }
 }

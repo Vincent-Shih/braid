@@ -65,6 +65,7 @@ fn main() {
                 name: "File".into(),
                 items: vec![
                     MenuItem::action("Open Repository…", app::OpenRepo),
+                    MenuItem::action("Clone Repository…", app::CloneRepo),
                     MenuItem::action("New Tab", workspace::NewTab),
                     MenuItem::action("Close Tab", workspace::CloseTab),
                     MenuItem::separator(),

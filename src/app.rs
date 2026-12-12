@@ -15,8 +15,9 @@ use crate::conflict::{self, Choice, Segment};
 use crate::graph::{self, GraphRow};
 use crate::input::{InputEvent, TextInput};
 use crate::picker::Picker;
+use crate::remote;
 
-actions!(braid, [Quit, OpenRepo, Refresh, ToggleSidebar, ToggleDetail, DialogOk, DialogCancel, DoCommit]);
+actions!(braid, [Quit, OpenRepo, CloneRepo, Refresh, ToggleSidebar, ToggleDetail, DialogOk, DialogCancel, DoCommit]);
 
 #[derive(Clone)]
 pub enum PromptKind {
@@ -24,6 +25,7 @@ pub enum PromptKind {
     NewTag { at: String },
     Stash,
     OpenRemote,
+    Clone,
     Confirm { op: Op, text: String },
 }
 
@@ -112,6 +114,8 @@ pub struct RepoView {
     pub summary: Entity<TextInput>,
     pub description: Entity<TextInput>,
     pub prompt_input: Entity<TextInput>,
+    pub clone_dest_input: Entity<TextInput>,
+    pub git_missing: bool,
     pub password_input: Entity<TextInput>,
     pub picker: Option<Picker>,
     pub amend: bool,
@@ -144,6 +148,7 @@ impl RepoView {
         let summary = cx.new(|cx| TextInput::new("Summary", cx));
         let description = cx.new(|cx| TextInput::multiline("Description (optional)", 3, cx));
         let prompt_input = cx.new(|cx| TextInput::new("", cx));
+        let clone_dest_input = cx.new(|cx| TextInput::new("Folder to clone into", cx));
         let password_input = cx.new(|cx| {
             let mut t = TextInput::new("Password", cx);
             t.set_mask(true, cx);
@@ -167,6 +172,11 @@ impl RepoView {
                 InputEvent::Cancel => this.close_prompt(window, cx),
                 _ => {}
             }
+        }));
+        subs.push(cx.subscribe_in(&clone_dest_input, window, |this, _, ev: &InputEvent, window, cx| match ev {
+            InputEvent::Submit => this.submit_prompt(window, cx),
+            InputEvent::Cancel => this.close_prompt(window, cx),
+            _ => {}
         }));
         subs.push(cx.subscribe_in(&password_input, window, |this, _, ev: &InputEvent, window, cx| match ev {
             InputEvent::Submit => this.picker_submit_password(window, cx),
@@ -203,6 +213,8 @@ impl RepoView {
             summary,
             description,
             prompt_input,
+            clone_dest_input,
+            git_missing: git::git_version().is_none(),
             password_input,
             picker: None,
             amend: false,
@@ -313,6 +325,90 @@ impl RepoView {
             ),
             None => "Braid".into(),
         }
+    }
+
+    pub fn open_clone_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_prompt(
+            PromptKind::Clone,
+            "Clone repository".into(),
+            "Clone".into(),
+            "https://github.com/owner/repo.git  or  git@github.com:owner/repo.git".into(),
+            window,
+            cx,
+        );
+        let dir = remote::clone_dir().map(|p| p.to_string_lossy().to_string()).unwrap_or_default();
+        self.clone_dest_input.update(cx, |i, cx| i.set_text(&dir, window, cx));
+    }
+
+    pub fn browse_clone_dest(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Choose".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await {
+                if let Some(p) = paths.into_iter().next() {
+                    this.update_in(cx, |this, window, cx| {
+                        let text = p.to_string_lossy().to_string();
+                        this.clone_dest_input.update(cx, |i, cx| i.set_text(&text, window, cx));
+                        let h = this.prompt_input.focus_handle(cx);
+                        window.focus(&h, cx);
+                    })
+                    .ok();
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// Clone `url` into `<dir>/<repo name>` in the background, then open it in a new tab.
+    fn start_clone(&mut self, url: String, dir: String, p: Prompt, window: &mut Window, cx: &mut Context<Self>) {
+        let again = |this: &mut Self, p: Prompt| this.prompt = Some(Prompt { kind: PromptKind::Clone, ..p });
+        let name = git::repo_name_from_url(&url);
+        if url.is_empty() || name.is_empty() {
+            self.show_toast("Enter the address of the repository to clone".into(), true, cx);
+            again(self, p);
+            return;
+        }
+        if dir.is_empty() {
+            self.show_toast("Choose a folder to clone into".into(), true, cx);
+            again(self, p);
+            return;
+        }
+        let parent = remote::expand_tilde(&dir);
+        let target = parent.join(&name);
+        let occupied = std::fs::read_dir(&target).map(|mut d| d.next().is_some()).unwrap_or(target.is_file());
+        if occupied {
+            self.show_toast(format!("{} already exists and is not empty", target.display()), true, cx);
+            again(self, p);
+            return;
+        }
+        if parent.exists() && !parent.is_dir() {
+            self.show_toast(format!("{} is not a folder", parent.display()), true, cx);
+            again(self, p);
+            return;
+        }
+        remote::save_clone_dir(&parent);
+        self.busy = Some(format!("Cloning {name}…"));
+        cx.notify();
+        self.spawn_bg(
+            window,
+            cx,
+            move || git::clone_repo(&url, &target).map(|_| target),
+            |this, res, _window, cx| {
+                this.busy = None;
+                match res {
+                    Ok(path) => {
+                        this.show_toast("Clone finished".into(), false, cx);
+                        cx.emit(RepoEvent::OpenInNewTab(Loc::local(path)));
+                    }
+                    Err(e) => this.show_toast(format!("Clone failed: {e}"), true, cx),
+                }
+                cx.notify();
+            },
+        );
     }
 
     pub fn open_remote_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -772,6 +868,10 @@ impl RepoView {
                 }
                 cx.emit(RepoEvent::OpenInNewTab(loc));
             }
+            PromptKind::Clone => {
+                let dir = self.clone_dest_input.read(cx).text().trim().to_string();
+                self.start_clone(text, dir, p, window, cx);
+            }
             PromptKind::Confirm { op, .. } => self.exec_op(op, window, cx),
         }
         cx.notify();
@@ -1024,6 +1124,7 @@ pub fn init_actions(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new(modk!("q"), Quit, None),
         KeyBinding::new(modk!("o"), OpenRepo, None),
+        KeyBinding::new(modk!("shift-o"), CloneRepo, None),
         KeyBinding::new(modk!("r"), Refresh, None),
         KeyBinding::new(modk!("b"), ToggleSidebar, None),
         KeyBinding::new(modk!("shift-b"), ToggleDetail, None),

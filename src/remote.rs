@@ -34,7 +34,7 @@ pub fn run_as_askpass() -> bool {
     }
 }
 
-fn home() -> Option<PathBuf> {
+pub fn home() -> Option<PathBuf> {
     std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from)
 }
 
@@ -212,5 +212,32 @@ mod tests {
         println!("{:?}", super::connect(&host));
         let out = crate::git::ssh_output(&host, "true").unwrap();
         println!("code={:?} stderr={:?}", out.status.code(), String::from_utf8_lossy(&out.stderr));
+    }
+}
+
+/// Expands a leading `~` to the home directory.
+pub fn expand_tilde(p: &str) -> PathBuf {
+    match p.strip_prefix('~') {
+        Some(rest) if rest.is_empty() || rest.starts_with(['/', '\\']) => match home() {
+            Some(h) => h.join(rest.trim_start_matches(['/', '\\'])),
+            None => PathBuf::from(p),
+        },
+        _ => PathBuf::from(p),
+    }
+}
+
+/// The folder last used as the target of a clone (if it still exists), else the home directory.
+pub fn clone_dir() -> Option<PathBuf> {
+    let saved = config_dir()
+        .and_then(|d| std::fs::read_to_string(d.join("clone_dir")).ok())
+        .map(|s| PathBuf::from(s.trim()))
+        .filter(|p| p.is_dir());
+    saved.or_else(home)
+}
+
+pub fn save_clone_dir(dir: &std::path::Path) {
+    if let Some(d) = config_dir() {
+        let _ = std::fs::create_dir_all(&d);
+        let _ = std::fs::write(d.join("clone_dir"), dir.to_string_lossy().as_bytes());
     }
 }
