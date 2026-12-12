@@ -6,6 +6,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+- Link a GitHub account (device sign-in, token kept in the system keychain) and pick repositories from a searchable list in **Clone from My Account…**.
+
+### Fixed
+- The clone test no longer fails on Windows because of CRLF line endings.
+
 ## [0.1.1] - 2026-12-12
 
 ### Fixed

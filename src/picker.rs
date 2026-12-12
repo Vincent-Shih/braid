@@ -1,8 +1,9 @@
 //! The "open repository" palette: pick an SSH host (or recent repo), enter a password if the
 //! server asks for one, then browse remote folders with type-to-filter.
 
-use gpui::{App, AppContext, Context, Focusable, Window};
+use gpui::{App, ClipboardItem, Context, Focusable, Window};
 
+use crate::accounts::{self, Account, DeviceCode, Provider, RepoEntry};
 use crate::app::{RepoEvent, RepoView};
 use crate::git::Loc;
 use crate::remote::{self, ConnectError, Listing};
@@ -13,7 +14,22 @@ pub enum Stage {
     Connecting { host: String, then: Option<Loc> },
     Password { host: String, then: Option<Loc>, error: Option<String> },
     Browse { host: String, listing: Option<Listing>, error: Option<String> },
+    /// Repositories of every linked account, merged into one searchable list.
+    Repos,
+    /// Waiting for the user to approve the code on the provider's website.
+    SignIn { provider: Provider, code: Option<DeviceCode>, error: Option<String> },
 }
+
+/// State of the linked-accounts repository list.
+#[derive(Default)]
+pub struct Cloud {
+    pub accounts: Vec<Account>,
+    pub repos: Vec<RepoEntry>,
+    pub pending: usize,
+    pub errors: Vec<String>,
+}
+
+const REPO_PLACEHOLDER: &str = "Search your repositories by name or description…";
 
 pub struct Picker {
     pub stage: Stage,
@@ -21,6 +37,7 @@ pub struct Picker {
     pub hosts: Vec<String>,
     pub recents: Vec<Loc>,
     seq: u64,
+    pub cloud: Cloud,
 }
 
 #[derive(Clone)]
@@ -33,6 +50,9 @@ pub enum Item {
     Parent,
     Dir { name: String, is_repo: bool },
     GoTo(String),
+    Repo(Box<RepoEntry>),
+    AddAccount(Provider, bool),
+    SignOut(Account),
 }
 
 #[derive(Clone)]
@@ -84,6 +104,7 @@ impl RepoView {
             hosts: remote::ssh_config_hosts(),
             recents: remote::recent(),
             seq: 0,
+            cloud: Cloud::default(),
         });
         self.enter_filter_mode("Search SSH hosts, or type user@host / a path…", false, window, cx);
     }
@@ -109,7 +130,16 @@ impl RepoView {
     /// Esc: step back one stage, or close from the first one.
     pub fn picker_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.picker.as_ref().map(|p| p.stage.clone()) {
-            Some(Stage::Hosts) | None => self.close_picker(window, cx),
+            Some(Stage::Hosts) | Some(Stage::Repos) | None => self.close_picker(window, cx),
+            Some(Stage::SignIn { .. }) => {
+                accounts::cancel_sign_in();
+                if let Some(p) = self.picker.as_mut() {
+                    p.stage = Stage::Repos;
+                    p.seq += 1;
+                }
+                self.enter_filter_mode(REPO_PLACEHOLDER, false, window, cx);
+                self.picker_filter_changed(cx);
+            }
             Some(_) => {
                 if let Some(p) = self.picker.as_mut() {
                     p.stage = Stage::Hosts;
@@ -154,6 +184,50 @@ impl RepoView {
                 let looks_like_path = text.starts_with(['/', '~']) || text.contains(['/', '\\', ':']);
                 if !text.is_empty() && !looks_like_path && !p.hosts.iter().any(|h| *h == text) {
                     rows.push(row(Item::Connect(text.clone()), format!("Connect to {text}"), "new SSH host"));
+                }
+            }
+            Stage::Repos => {
+                let signing = q.starts_with("sign") || q.starts_with("out") || q.starts_with("account");
+                let sign_outs = |rows: &mut Vec<Row>| {
+                    for a in &p.cloud.accounts {
+                        rows.push(row(Item::SignOut(a.clone()), format!("Sign out of {}", a.label()), "forget this login on this computer"));
+                    }
+                };
+                if signing {
+                    sign_outs(&mut rows);
+                }
+                if q.is_empty() || signing {
+                    for prov in Provider::ALL {
+                        let more = if p.cloud.accounts.iter().any(|a| a.provider == prov) { "another " } else { "" };
+                        rows.push(row(
+                            Item::AddAccount(prov, true),
+                            format!("Sign in to {more}{} account", prov.name()),
+                            "public and private repositories",
+                        ));
+                        rows.push(row(
+                            Item::AddAccount(prov, false),
+                            format!("Sign in to {more}{} account (public only)", prov.name()),
+                            "never asks for access to private repositories",
+                        ));
+                    }
+                }
+                let multi = p.cloud.accounts.len() > 1;
+                for r in p
+                    .cloud
+                    .repos
+                    .iter()
+                    .filter(|r| q.is_empty() || r.full_name.to_lowercase().contains(&q) || r.description.to_lowercase().contains(&q))
+                    .take(300)
+                {
+                    let who = if multi { format!("{} · ", r.account.label()) } else { String::new() };
+                    let mut rw = row(Item::Repo(Box::new(r.clone())), r.full_name.clone(), format!("{who}{}", r.description));
+                    if r.private {
+                        rw.badge = Some("private");
+                    }
+                    rows.push(rw);
+                }
+                if q.is_empty() {
+                    sign_outs(&mut rows);
                 }
             }
             Stage::Browse { listing: Some(l), .. } => {
@@ -226,6 +300,13 @@ impl RepoView {
                 }
             }
             (Stage::Browse { host, .. }, Item::GoTo(p)) => self.picker_browse(host, p, window, cx),
+            (_, Item::Repo(r)) => self.picker_pick_repo(*r, window, cx),
+            (_, Item::AddAccount(prov, private)) => self.picker_sign_in(prov, private, window, cx),
+            (_, Item::SignOut(a)) => {
+                accounts::sign_out(&a);
+                self.show_toast(format!("Signed out of {}", a.label()), false, cx);
+                self.cloud_load(window, cx);
+            }
             _ => {}
         }
     }
@@ -343,7 +424,143 @@ impl RepoView {
     }
 }
 
+impl RepoView {
+    /// Opens the list of repositories of the linked accounts (File > Clone from Account…).
+    pub fn open_repo_browser(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.menu = None;
+        self.prompt = None;
+        self.picker = Some(Picker {
+            stage: Stage::Repos,
+            selected: 0,
+            hosts: Vec::new(),
+            recents: Vec::new(),
+            seq: 0,
+            cloud: Cloud::default(),
+        });
+        self.enter_filter_mode(REPO_PLACEHOLDER, false, window, cx);
+        self.cloud_load(window, cx);
+    }
+
+    /// (Re)loads the repository lists of all linked accounts, showing cached results at once.
+    fn cloud_load(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.picker.is_none() {
+            return;
+        }
+        let seq = self.next_seq();
+        let accounts = accounts::list();
+        let mut repos: Vec<RepoEntry> = accounts.iter().flat_map(accounts::cached_repos).collect();
+        repos.sort_by(|a, b| b.pushed.cmp(&a.pushed));
+        if let Some(p) = self.picker.as_mut() {
+            p.cloud = Cloud { accounts: accounts.clone(), repos, pending: accounts.len(), errors: Vec::new() };
+        }
+        for a in accounts {
+            let acct = a.clone();
+            self.spawn_bg(
+                window,
+                cx,
+                move || accounts::list_repos(&acct),
+                move |this, res, _window, cx| {
+                    if this.picker.as_ref().map(|p| p.seq) != Some(seq) {
+                        return;
+                    }
+                    if let Some(p) = this.picker.as_mut() {
+                        p.cloud.pending = p.cloud.pending.saturating_sub(1);
+                        match res {
+                            Ok(list) => {
+                                p.cloud.repos.retain(|r| r.account != a);
+                                p.cloud.repos.extend(list);
+                                p.cloud.repos.sort_by(|x, y| y.pushed.cmp(&x.pushed));
+                            }
+                            Err(e) => p.cloud.errors.push(format!("{}: {e}", a.label())),
+                        }
+                    }
+                    this.picker_filter_changed(cx);
+                },
+            );
+        }
+        self.picker_filter_changed(cx);
+    }
+
+    fn picker_pick_repo(&mut self, r: RepoEntry, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_picker(window, cx);
+        self.open_clone_dialog(window, cx);
+        let url = r.https_url.clone();
+        self.prompt_input.update(cx, |i, cx| i.set_text(&url, window, cx));
+        self.clone_auth = Some((url, r.account));
+        cx.notify();
+    }
+
+    fn picker_sign_in(&mut self, provider: Provider, private: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let attempt = accounts::begin_sign_in();
+        if let Some(p) = self.picker.as_mut() {
+            p.stage = Stage::SignIn { provider, code: None, error: None };
+            p.seq += 1;
+        }
+        self.enter_filter_mode("Waiting for you to approve the code in your browser…  (Esc to cancel)", false, window, cx);
+        self.spawn_bg(
+            window,
+            cx,
+            move || accounts::start_device_flow(provider, private),
+            move |this, res, window, cx| {
+                if !matches!(this.picker.as_ref().map(|p| &p.stage), Some(Stage::SignIn { code: None, .. })) {
+                    return;
+                }
+                match res {
+                    Err(e) => {
+                        if let Some(p) = this.picker.as_mut() {
+                            p.stage = Stage::SignIn { provider, code: None, error: Some(e.to_string()) };
+                        }
+                        cx.notify();
+                    }
+                    Ok(code) => {
+                        cx.open_url(&code.verification_uri);
+                        cx.write_to_clipboard(ClipboardItem::new_string(code.user_code.clone()));
+                        if let Some(p) = this.picker.as_mut() {
+                            p.stage = Stage::SignIn { provider, code: Some(code.clone()), error: None };
+                        }
+                        cx.notify();
+                        this.spawn_bg(
+                            window,
+                            cx,
+                            move || accounts::finish_device_flow(provider, &code, attempt),
+                            move |this, res, window, cx| {
+                                if !matches!(this.picker.as_ref().map(|p| &p.stage), Some(Stage::SignIn { .. })) {
+                                    return;
+                                }
+                                match res {
+                                    Ok((acct, warning)) => {
+                                        this.show_toast(format!("Signed in as {}", acct.label()), false, cx);
+                                        if let Some(w) = warning {
+                                            this.show_toast(w, true, cx);
+                                        }
+                                        if let Some(p) = this.picker.as_mut() {
+                                            p.stage = Stage::Repos;
+                                        }
+                                        this.enter_filter_mode(REPO_PLACEHOLDER, false, window, cx);
+                                        this.cloud_load(window, cx);
+                                    }
+                                    Err(e) if e.to_string() == "cancelled" => {}
+                                    Err(e) => {
+                                        if let Some(p) = this.picker.as_mut() {
+                                            p.stage = Stage::SignIn { provider, code: None, error: Some(e.to_string()) };
+                                        }
+                                        cx.notify();
+                                    }
+                                }
+                            },
+                        );
+                    }
+                }
+            },
+        );
+    }
+}
+
 fn default_selection(stage: &Stage, rows: &[Row], text: &str) -> usize {
+    // In the repository list, Enter should pick the first repository, not an account action.
+    if matches!(stage, Stage::Repos) {
+        return rows.iter().position(|r| matches!(r.item, Item::Repo(_))).unwrap_or(0);
+    }
     // In a folder listing with no filter, skip ".." so Enter goes into the first folder.
     if matches!(stage, Stage::Browse { .. }) && text.trim().is_empty() && rows.len() > 1 && matches!(rows[0].item, Item::Parent) {
         1

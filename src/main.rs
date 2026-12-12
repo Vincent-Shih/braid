@@ -15,6 +15,7 @@ macro_rules! modk {
     };
 }
 
+mod accounts;
 mod app;
 mod conflict;
 mod git;
@@ -66,6 +67,7 @@ fn main() {
                 items: vec![
                     MenuItem::action("Open Repository…", app::OpenRepo),
                     MenuItem::action("Clone Repository…", app::CloneRepo),
+                    MenuItem::action("Clone from My Account…", app::BrowseRepos),
                     MenuItem::action("New Tab", workspace::NewTab),
                     MenuItem::action("Close Tab", workspace::CloseTab),
                     MenuItem::separator(),

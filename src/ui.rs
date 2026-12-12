@@ -322,6 +322,7 @@ impl Render for RepoView {
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &OpenRepo, w, cx| this.open_dialog(w, cx)))
             .on_action(cx.listener(|this, _: &CloneRepo, w, cx| this.open_clone_dialog(w, cx)))
+            .on_action(cx.listener(|this, _: &BrowseRepos, w, cx| this.open_repo_browser(w, cx)))
             .on_action(cx.listener(|this, _: &Refresh, w, cx| this.reload(w, cx)))
             .on_action(cx.listener(|this, _: &ToggleDetail, _, cx| {
                 this.detail_hidden = !this.detail_hidden;
@@ -1577,6 +1578,38 @@ impl RepoView {
                 show_rows = false;
                 hint = "Enter connect   Esc back   (kept in memory only, until you quit)".into();
             }
+            Stage::Repos => {
+                let n = p.cloud.accounts.len();
+                header = Some(if n == 0 {
+                    "Link an account to pick repositories from a list".to_string()
+                } else {
+                    p.cloud.accounts.iter().map(|a| a.label()).collect::<Vec<_>>().join("   ")
+                });
+                status = if let Some(e) = p.cloud.errors.first() {
+                    Some((e.clone(), true))
+                } else if p.cloud.pending > 0 && p.cloud.repos.is_empty() {
+                    Some(("Loading repositories…".into(), false))
+                } else {
+                    None
+                };
+                hint = if n == 0 { "↑↓ select   Enter choose   Esc close".into() } else { "↑↓ select   Enter clone this   Esc close   (type “sign out” to remove an account)".into() };
+            }
+            Stage::SignIn { provider, code, error } => {
+                header = Some(format!("Sign in to {}", provider.name()));
+                show_rows = false;
+                status = Some(match (error, code) {
+                    (Some(e), _) => (e.clone(), true),
+                    (None, Some(c)) => (
+                        format!(
+                            "Enter the code {} at {}. The code is already copied, and your browser should have opened. Waiting for you to approve…",
+                            c.user_code, c.verification_uri
+                        ),
+                        false,
+                    ),
+                    (None, None) => ("Contacting the sign-in server…".into(), false),
+                });
+                hint = "Esc cancel".into();
+            }
             Stage::Browse { host, listing, error } => {
                 header = Some(format!("{host}:{}", listing.as_ref().map_or("…", |l| l.path.as_str())));
                 status = match (error, listing) {
@@ -1600,6 +1633,10 @@ impl RepoView {
                     Item::Host(_) | Item::Connect(_) => "⌁",
                     Item::Recent(_) | Item::OpenLoc(_) | Item::Local(_) => "●",
                     Item::GoTo(_) => "→",
+                    Item::Repo(r) if r.private => "🔒",
+                    Item::Repo(_) => "◆",
+                    Item::AddAccount(..) => "＋",
+                    Item::SignOut(_) => "⎋",
                 };
                 list = list.child(
                     div()
@@ -1742,6 +1779,14 @@ impl RepoView {
                             Some(t) => d.child(div().text_color(theme::dim()).child(t)),
                             None => d
                                 .child(self.prompt_input.clone())
+                                .when(is_clone, |d| {
+                                    d.child(
+                                        div().flex().child(
+                                            button("clone-accounts", "Choose from my GitHub account…")
+                                                .on_click(cx.listener(|this, _, w, cx| this.open_repo_browser(w, cx))),
+                                        ),
+                                    )
+                                })
                                 .when(is_clone, |d| {
                                     d.child(
                                         div()

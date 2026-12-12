@@ -174,10 +174,19 @@ pub fn write_file(repo: &Loc, rel: &str, bytes: &[u8]) -> Result<()> {
     }
 }
 
+/// Credentials for fetch/pull/push in a repository that was cloned with a linked account.
+fn network_auth(path: &Path, args: &[&str]) -> Vec<(String, String)> {
+    if !matches!(args.first(), Some(&("fetch" | "pull" | "push" | "ls-remote"))) {
+        return Vec::new();
+    }
+    crate::accounts::account_for_repo(path).and_then(|a| crate::accounts::git_auth_env(&a).ok()).unwrap_or_default()
+}
+
 fn run_raw(repo: &Loc, args: &[&str]) -> Result<Raw> {
     let out = match &repo.host {
         None => quiet(Command::new("git").arg("-C")
             .arg(&repo.path)
+            .envs(network_auth(&repo.path, args))
             .args(["-c", "core.quotepath=off", "-c", "color.ui=never"])
             .args(args)
             .env("GIT_TERMINAL_PROMPT", "0")
@@ -1103,13 +1112,33 @@ pub fn repo_name_from_url(url: &str) -> String {
 
 /// Clones `url` into `dest` (which must not exist yet or be empty). Never prompts: credentials
 /// must come from an SSH key / agent or a git credential helper.
-pub fn clone_repo(url: &str, dest: &Path) -> Result<()> {
+///
+/// For HTTPS addresses of a linked hosting account, each of `accounts` is tried in turn with its
+/// token (passed through the environment, never written to the repository); with none, git's own
+/// credential helper decides. Returns the account that worked, if any.
+pub fn clone_repo(url: &str, dest: &Path, accounts: &[crate::accounts::Account]) -> Result<Option<crate::accounts::Account>> {
+    let tries: Vec<Option<&crate::accounts::Account>> =
+        if accounts.is_empty() { vec![None] } else { accounts.iter().map(Some).collect() };
+    let mut last = None;
+    for a in tries {
+        match clone_once(url, dest, a) {
+            Ok(()) => return Ok(a.cloned()),
+            Err(e) => last = Some(e),
+        }
+    }
+    Err(last.unwrap_or_else(|| anyhow!("git clone failed")))
+}
+
+fn clone_once(url: &str, dest: &Path, account: Option<&crate::accounts::Account>) -> Result<()> {
     let mut cmd = Command::new("git");
     cmd.args(["clone", "--", url])
         .arg(dest)
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GCM_INTERACTIVE", "never")
         .stdin(Stdio::null());
+    if let Some(a) = account {
+        cmd.envs(crate::accounts::git_auth_env(a)?);
+    }
     if std::env::var_os("GIT_SSH_COMMAND").is_none() {
         cmd.env("GIT_SSH_COMMAND", "ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new");
     }
@@ -1121,7 +1150,9 @@ pub fn clone_repo(url: &str, dest: &Path) -> Result<()> {
     }
     let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
     let lower = err.to_lowercase();
-    let hint = if lower.contains("could not read username") || lower.contains("authentication failed") || lower.contains("terminal prompts disabled") {
+    let hint = if account.is_some() && (lower.contains("not found") || lower.contains("authentication failed") || lower.contains("403")) {
+        "\nCheck that the signed-in account can access this repository."
+    } else if lower.contains("could not read username") || lower.contains("authentication failed") || lower.contains("terminal prompts disabled") {
         "\nHTTPS sign-in needs a git credential helper (for example Git Credential Manager or `gh auth setup-git`), or use the SSH address instead."
     } else if lower.contains("permission denied (publickey") || lower.contains("host key verification failed") {
         "\nSSH sign-in uses your keys and ssh-agent: add your key (`ssh-add`) and make sure it is registered with the host."
@@ -1445,13 +1476,14 @@ mod tests {
         sh(&src, &["commit", "-q", "-m", "first"]);
         let dest = std::env::temp_dir().join(format!("braid-test-clone-dest-{}", std::process::id())).join("copy");
         let _ = fs::remove_dir_all(dest.parent().unwrap());
-        clone_repo(&src.to_string_lossy(), &dest).unwrap();
-        assert_eq!(fs::read_to_string(dest.join("a.txt")).unwrap(), "hello\n");
+        assert!(clone_repo(&src.to_string_lossy(), &dest, &[]).unwrap().is_none());
+        // Windows git may convert line endings on checkout; the content is what matters.
+        assert_eq!(fs::read_to_string(dest.join("a.txt")).unwrap().replace("\r\n", "\n"), "hello\n");
         // Cloning into a non-empty folder fails with git's message.
-        assert!(clone_repo(&src.to_string_lossy(), &dest).is_err());
+        assert!(clone_repo(&src.to_string_lossy(), &dest, &[]).is_err());
         // A URL that cannot exist fails instead of hanging on a prompt.
         let bad = dest.parent().unwrap().join("bad");
-        assert!(clone_repo("/definitely/not/a/repo", &bad).is_err());
+        assert!(clone_repo("/definitely/not/a/repo", &bad, &[]).is_err());
         let _ = fs::remove_dir_all(dest.parent().unwrap());
     }
 }

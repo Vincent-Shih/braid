@@ -17,7 +17,7 @@ use crate::input::{InputEvent, TextInput};
 use crate::picker::Picker;
 use crate::remote;
 
-actions!(braid, [Quit, OpenRepo, CloneRepo, Refresh, ToggleSidebar, ToggleDetail, DialogOk, DialogCancel, DoCommit]);
+actions!(braid, [Quit, OpenRepo, CloneRepo, BrowseRepos, Refresh, ToggleSidebar, ToggleDetail, DialogOk, DialogCancel, DoCommit]);
 
 #[derive(Clone)]
 pub enum PromptKind {
@@ -115,6 +115,8 @@ pub struct RepoView {
     pub description: Entity<TextInput>,
     pub prompt_input: Entity<TextInput>,
     pub clone_dest_input: Entity<TextInput>,
+    /// The account a repository picked from the account list should be cloned with.
+    pub clone_auth: Option<(String, crate::accounts::Account)>,
     pub git_missing: bool,
     pub password_input: Entity<TextInput>,
     pub picker: Option<Picker>,
@@ -214,6 +216,7 @@ impl RepoView {
             description,
             prompt_input,
             clone_dest_input,
+            clone_auth: None,
             git_missing: git::git_version().is_none(),
             password_input,
             picker: None,
@@ -328,6 +331,7 @@ impl RepoView {
     }
 
     pub fn open_clone_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.clone_auth = None;
         self.open_prompt(
             PromptKind::Clone,
             "Clone repository".into(),
@@ -391,12 +395,24 @@ impl RepoView {
             return;
         }
         remote::save_clone_dir(&parent);
+        // Accounts whose token may be offered for this address: the one it was picked from, or
+        // else every linked account of the matching host.
+        let accounts: Vec<crate::accounts::Account> = match &self.clone_auth {
+            Some((u, a)) if *u == url => vec![a.clone()],
+            _ => crate::accounts::list().into_iter().filter(|a| crate::accounts::url_matches(a.provider, &url)).collect(),
+        };
         self.busy = Some(format!("Cloning {name}…"));
         cx.notify();
         self.spawn_bg(
             window,
             cx,
-            move || git::clone_repo(&url, &target).map(|_| target),
+            move || {
+                let used = git::clone_repo(&url, &target, &accounts)?;
+                if let Some(a) = &used {
+                    crate::accounts::remember_repo(&target, a);
+                }
+                Ok::<_, anyhow::Error>(target)
+            },
             |this, res, _window, cx| {
                 this.busy = None;
                 match res {
