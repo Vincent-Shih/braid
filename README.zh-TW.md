@@ -195,6 +195,7 @@ cargo test                          # 執行測試
 1. 更新 `Cargo.toml` 的 `version`，並把 [`CHANGELOG.md`](CHANGELOG.md) 的 *Unreleased* 內容移到新版本之下。
 2. 在對應的機器上打包：`scripts/package-macos.sh`（設定 `SIGN_IDENTITY` 與 `NOTARY_PROFILE` 以簽章並公證）、`scripts/package-linux.sh`，Windows 則使用 *windows-build* 工作流程。
 3. 為 `dist/` 裡的檔案產生 `SHA256SUMS`，替 commit 打上 tag，並建立附上這些檔案的 GitHub Release。
+4. 執行 `scripts/update-tap.sh`，讓 Homebrew tap 指向新版本。
 
 在 Actions 頁面手動啟動 *release* 工作流程，也可以在雲端完成這些步驟。[`docs/`](docs/index.html) 裡的下載頁由 GitHub Pages 提供，永遠連到最新版本。
 

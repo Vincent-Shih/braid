@@ -183,7 +183,7 @@ jobs:
           SHA=$(sha256sum braid.zip | cut -d' ' -f1)
           git clone "https://x-access-token:$TAP_TOKEN@github.com/Vincent-Shih/homebrew-braid.git" tap
           mkdir -p tap/Casks
-          sed -e "s/VERSION/$VERSION/" -e "s/SHA256/$SHA/" packaging/homebrew/braid.rb > tap/Casks/braid.rb
+          sed -e "s/@VERSION@/$VERSION/" -e "s/@SHA256@/$SHA/" packaging/homebrew/braid.rb > tap/Casks/braid.rb
           cd tap
           git config user.name "braid-release"
           git config user.email "actions@users.noreply.github.com"

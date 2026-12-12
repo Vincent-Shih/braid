@@ -1,8 +1,8 @@
-# Homebrew cask for Braid. The release workflow fills in VERSION and SHA256
-# and pushes the result to the Vincent-Shih/homebrew-braid tap.
+# Homebrew cask for Braid: https://github.com/Vincent-Shih/braid
+# Template: scripts/update-tap.sh fills in the version and checksum and pushes it to the tap.
 cask "braid" do
-  version "VERSION"
-  sha256 "SHA256"
+  version "@VERSION@"
+  sha256 "@SHA256@"
 
   url "https://github.com/Vincent-Shih/braid/releases/download/v#{version}/Braid-#{version}-macos-universal.zip"
   name "Braid"

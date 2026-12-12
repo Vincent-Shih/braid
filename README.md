@@ -194,6 +194,7 @@ The scripts build in release mode and write the installers to `dist/`.
 1. Update `version` in `Cargo.toml` and move the *Unreleased* notes in [`CHANGELOG.md`](CHANGELOG.md) under the new version.
 2. Build the installers on the matching machines: `scripts/package-macos.sh` (set `SIGN_IDENTITY` and `NOTARY_PROFILE` to sign and notarize), `scripts/package-linux.sh`, and the *windows-build* workflow for Windows.
 3. Write `SHA256SUMS` for the files in `dist/`, tag the commit and create the GitHub Release with them attached.
+4. Run `scripts/update-tap.sh` to point the Homebrew tap at the new release.
 
 The *release* workflow can do all of this in the cloud when started by hand from the Actions tab. The download page in [`docs/`](docs/index.html) is served with GitHub Pages and always links the newest release.
 
