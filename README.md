@@ -40,7 +40,7 @@ Download the file for your system from the [latest release](../../releases/lates
 | Windows 10 / 11 | x86-64, ARM64 | `Braid-<version>-windows-<arch>-setup.exe`, or the portable `.zip` |
 | Linux (glibc 2.35+) | x86-64, ARM64 | `braid_<version>_<arch>.deb` or `braid-<version>-linux-<arch>.tar.gz` |
 
-> The Windows installers are still being tested and are not part of v0.1.0; they will be attached to a later release.
+> Windows installers (x86_64 and arm64) are available from v0.1.1. They are not code-signed, so SmartScreen may warn on first run: choose **More info → Run anyway**.
 
 You also need `git` on your `PATH`. Remote repositories additionally need an OpenSSH client (`ssh`).
 

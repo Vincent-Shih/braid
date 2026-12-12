@@ -40,7 +40,7 @@
 | Windows 10 / 11 | x86-64、ARM64 | `Braid-<版本>-windows-<架構>-setup.exe`，或免安裝的 `.zip` |
 | Linux（glibc 2.35 以上） | x86-64、ARM64 | `braid_<版本>_<架構>.deb` 或 `braid-<版本>-linux-<架構>.tar.gz` |
 
-> Windows 版目前還在測試，v0.1.0 尚未附上，會在後續版本提供。
+> Windows 安裝檔（x86_64、arm64）從 v0.1.1 開始提供。因為尚未做程式碼簽章，第一次執行時 SmartScreen 可能會警告，請選「**其他資訊 → 仍要執行**」。
 
 你還需要在 `PATH` 中有 `git`。使用遠端儲存庫時另外需要 OpenSSH 用戶端（`ssh`）。
 
