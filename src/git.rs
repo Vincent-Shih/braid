@@ -1102,6 +1102,8 @@ mod tests {
         sh(&dir, &["config", "user.email", "t@example.com"]);
         sh(&dir, &["config", "user.name", "Tester"]);
         sh(&dir, &["config", "commit.gpgsign", "false"]);
+        // Tests compare file contents byte for byte: keep Windows Git from rewriting line endings.
+        sh(&dir, &["config", "core.autocrlf", "false"]);
         dir
     }
 
