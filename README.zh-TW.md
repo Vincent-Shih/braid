@@ -45,13 +45,7 @@
 
 ### macOS
 
-用 [Homebrew](https://brew.sh) 安裝：
-
-```bash
-brew install --cask Vincent-Shih/braid/braid
-```
-
-或打開 `.dmg`，把 **Braid** 拖進「應用程式」，也可以執行：
+打開 `.dmg`，把 **Braid** 拖進「應用程式」，也可以執行：
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Vincent-Shih/braid/main/install.sh | sh

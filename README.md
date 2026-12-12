@@ -45,13 +45,7 @@ You also need `git` on your `PATH`. Remote repositories additionally need an Ope
 
 ### macOS
 
-With [Homebrew](https://brew.sh):
-
-```bash
-brew install --cask Vincent-Shih/braid/braid
-```
-
-Or open the `.dmg` and drag **Braid** to *Applications*, or run:
+Open the `.dmg` and drag **Braid** to *Applications*, or run:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Vincent-Shih/braid/main/install.sh | sh
