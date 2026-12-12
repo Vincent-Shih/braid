@@ -12,6 +12,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Windows: the C runtime is now linked into `braid.exe`, so a clean PC no longer reports `VCRUNTIME140.dll` missing.
 
 ### Added
+- Windows installers and zips (x86_64, arm64) are attached to the release.
 - **Clone Repository…** (toolbar, File menu, `Mod+Shift+O`): clone from an HTTPS or SSH address into a folder of your choice, then open it in a new tab. The last folder is remembered.
 - A notice at startup when `git` is not installed, with the install command for the system.
 - Homebrew tap: `brew install --cask Vincent-Shih/braid/braid`.
