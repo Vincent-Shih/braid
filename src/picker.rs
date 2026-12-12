@@ -48,7 +48,7 @@ fn row(item: Item, title: impl Into<String>, detail: impl Into<String>) -> Row {
 }
 
 /// Full-width ASCII (typed with a CJK input method in full-width mode) -> normal ASCII.
-fn halfwidth(s: &str) -> String {
+pub fn halfwidth(s: &str) -> String {
     s.chars()
         .map(|c| match c {
             '\u{3000}' => ' ',

@@ -23,6 +23,7 @@
 - **Everyday Git, one click away**: fetch, pull, push, checkout (also of remote branches and single commits), create and delete branches and tags, merge, rebase, cherry-pick, revert, reset, stash, stage, unstage, discard and commit with a multi-line description or amend.
 - **Resolve merge conflicts in the app**: *ours* and *theirs* side by side. Accept either side, both, both reversed, or edit the result by hand, then stage with one click and *Continue* or *Abort* the merge, rebase, cherry-pick or revert.
 - **SSH remotes**: choose a host from your `~/.ssh/config`, type to filter, enter a password if the server asks for one, then browse the remote folders and open a repository as if it were local.
+- **Clone from a URL**: paste an HTTPS or SSH address, choose the folder, and the repository opens in a new tab. If Git is missing, Braid tells you how to install it.
 - **Many repositories, one window**: local and remote repositories side by side in tabs. Your tabs are restored on the next start.
 - **Diffs that are never cut off**: long lines scroll horizontally, and every scrollable area has a scrollbar.
 - **Collapsible panels**, native menus, full IME support for CJK input, and a dark theme.
@@ -122,7 +123,7 @@ Braid draws with the GPU through Vulkan, on X11 or Wayland, so you need a Vulkan
 
 ## Quick start
 
-1. Start Braid and click **Open** (or press `Ctrl/⌘ + O`) to choose a repository folder. You can also pass folders on the command line, one tab each: `braid ~/code/app ~/code/lib`.
+1. Start Braid and click **Open** (or press `Ctrl/⌘ + O`) to choose a repository folder, or click **Clone…** (`Ctrl/⌘ + Shift + O`) to clone from an HTTPS or SSH address into a folder of your choice. You can also pass folders on the command line, one tab each: `braid ~/code/app ~/code/lib`.
 2. Click a commit to see its details and changed files, and a file to see its diff. Right-click a branch, tag, stash or commit for more actions; double-click a branch to check it out.
 3. Use the **WIP** row at the top of the graph to stage changes, write a message and commit. `Ctrl/⌘ + Enter` commits.
 
@@ -143,6 +144,7 @@ Braid trusts a host the first time you connect (`StrictHostKeyChecking=accept-ne
 | Shortcut | Action |
 | --- | --- |
 | `Mod + O` | Open a repository |
+| `Mod + Shift + O` | Clone a repository |
 | `Mod + T` / `Mod + W` | New tab / close tab |
 | `Ctrl + Tab` / `Ctrl + Shift + Tab` | Next / previous tab |
 | `Mod + R` | Refresh |

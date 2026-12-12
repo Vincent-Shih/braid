@@ -869,8 +869,8 @@ impl RepoView {
                 cx.emit(RepoEvent::OpenInNewTab(loc));
             }
             PromptKind::Clone => {
-                let dir = self.clone_dest_input.read(cx).text().trim().to_string();
-                self.start_clone(text, dir, p, window, cx);
+                let dir = crate::picker::halfwidth(self.clone_dest_input.read(cx).text().trim());
+                self.start_clone(crate::picker::halfwidth(&text), dir, p, window, cx);
             }
             PromptKind::Confirm { op, .. } => self.exec_op(op, window, cx),
         }

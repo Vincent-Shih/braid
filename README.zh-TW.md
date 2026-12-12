@@ -23,6 +23,7 @@
 - **日常 Git 一鍵完成**：fetch、pull、push、checkout（包含遠端分支與單一提交）、建立與刪除分支和標籤、merge、rebase、cherry-pick、revert、reset、stash、stage、unstage、discard，以及可多行說明與 amend 的 commit。
 - **在程式內解決合併衝突**：*我方*與*對方*並排顯示。可選用任一邊、兩邊都要、兩邊反序，或手動編輯結果，一鍵加入暫存，再對 merge、rebase、cherry-pick 或 revert 按*繼續*或*中止*。
 - **SSH 遠端**：從 `~/.ssh/config` 挑選主機、輸入即時過濾、伺服器要求時輸入密碼，接著瀏覽遠端資料夾，像本機一樣開啟儲存庫。
+- **用網址 Clone**：貼上 HTTPS 或 SSH 網址、選擇資料夾，儲存庫就會在新分頁開啟。電腦沒有 Git 時，Braid 會告訴你怎麼安裝。
 - **多個儲存庫，一個視窗**：本機與遠端儲存庫用分頁並排開啟，下次啟動時分頁會自動還原。
 - **差異內容不會被截斷**：過長的行可以橫向捲動，每個可捲動的區域都有捲軸。
 - **可收合的面板**、原生選單、完整支援中日韓輸入法（IME），以及深色主題。
@@ -122,7 +123,7 @@ Braid 透過 Vulkan 用 GPU 繪圖，可在 X11 或 Wayland 上執行，所以�
 
 ## 快速上手
 
-1. 啟動 Braid，按 **Open**（或按 `Ctrl/⌘ + O`）選擇儲存庫資料夾。也可以在命令列一次開多個，每個資料夾一個分頁：`braid ~/code/app ~/code/lib`。
+1. 啟動 Braid，按 **Open**（或按 `Ctrl/⌘ + O`）選擇儲存庫資料夾，或按 **Clone…**（`Ctrl/⌘ + Shift + O`），輸入 HTTPS 或 SSH 網址並選擇存放的資料夾。也可以在命令列一次開多個，每個資料夾一個分頁：`braid ~/code/app ~/code/lib`。
 2. 點一個提交可查看詳細資料與變更的檔案，點檔案可看差異。對分支、標籤、stash 或提交按右鍵有更多操作；對分支連點兩下可 checkout。
 3. 用圖最上方的 **WIP** 列來 stage 變更、寫訊息並 commit，`Ctrl/⌘ + Enter` 送出提交。
 
@@ -143,6 +144,7 @@ Braid 第一次連線時會信任該主機（`StrictHostKeyChecking=accept-new`�
 | 快捷鍵 | 功能 |
 | --- | --- |
 | `Mod + O` | 開啟儲存庫 |
+| `Mod + Shift + O` | Clone 儲存庫 |
 | `Mod + T` / `Mod + W` | 新增分頁 / 關閉分頁 |
 | `Ctrl + Tab` / `Ctrl + Shift + Tab` | 下一個 / 上一個分頁 |
 | `Mod + R` | 重新整理 |

@@ -1687,8 +1687,8 @@ impl RepoView {
         let is_open_path = matches!(&p.kind, PromptKind::OpenRemote);
         let is_clone = matches!(&p.kind, PromptKind::Clone);
         let clone_preview = if is_clone {
-            let name = git::repo_name_from_url(self.prompt_input.read(cx).text());
-            let dir = self.clone_dest_input.read(cx).text().trim().to_string();
+            let name = git::repo_name_from_url(&crate::picker::halfwidth(self.prompt_input.read(cx).text()));
+            let dir = crate::picker::halfwidth(self.clone_dest_input.read(cx).text().trim());
             if name.is_empty() || dir.is_empty() {
                 String::new()
             } else {
@@ -1752,11 +1752,21 @@ impl RepoView {
                                             .child(
                                                 div()
                                                     .flex()
+                                                    .items_center()
                                                     .gap_2()
                                                     .child(div().flex_1().child(self.clone_dest_input.clone()))
                                                     .child(button("clone-browse", "Browse…").on_click(cx.listener(|this, _, w, cx| this.browse_clone_dest(w, cx)))),
                                             )
-                                            .child(div().h(px(16.)).text_size(px(11.)).text_color(theme::faint()).child(clone_preview.clone()))
+                                            .child(
+                                                div()
+                                                    .h(px(16.))
+                                                    .overflow_hidden()
+                                                    .whitespace_nowrap()
+                                                    .text_ellipsis()
+                                                    .text_size(px(11.))
+                                                    .text_color(theme::faint())
+                                                    .child(clone_preview.clone()),
+                                            )
                                             .child(
                                                 div()
                                                     .text_size(px(11.))
