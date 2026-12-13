@@ -24,6 +24,7 @@
 - **Resolve merge conflicts in the app**: *ours* and *theirs* side by side. Accept either side, both, both reversed, or edit the result by hand, then stage with one click and *Continue* or *Abort* the merge, rebase, cherry-pick or revert.
 - **SSH remotes**: choose a host from your `~/.ssh/config`, type to filter, enter a password if the server asks for one, then browse the remote folders and open a repository as if it were local.
 - **Clone from a URL**: paste an HTTPS or SSH address, choose the folder, and the repository opens in a new tab. If Git is missing, Braid tells you how to install it.
+- **Updates on your terms**: Braid tells you when a new version exists (never forced). Choose *Braid > Check for Updates…* to check any time; it downloads, verifies the checksum and signature, and restarts only when you agree. Homebrew and Linux package installs are shown the right command instead. To stop the start-up check, create an empty file named `no_update_check` in Braid's config folder (`~/.config/braid`, or `%APPDATA%\braid` on Windows).
 - **Many repositories, one window**: local and remote repositories side by side in tabs. Your tabs are restored on the next start.
 - **Diffs that are never cut off**: long lines scroll horizontally, and every scrollable area has a scrollbar.
 - **Collapsible panels**, native menus, full IME support for CJK input, and a dark theme.

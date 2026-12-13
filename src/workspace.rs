@@ -9,8 +9,22 @@ use gpui::*;
 use crate::app::{RepoEvent, RepoView};
 use crate::git::Loc;
 use crate::theme;
+use crate::ui::{button, primary_button};
+use crate::updater;
 
-actions!(workspace, [NewTab, CloseTab, NextTab, PrevTab]);
+actions!(workspace, [NewTab, CloseTab, NextTab, PrevTab, CheckForUpdates]);
+
+/// What the strip under the tabs is showing about updates.
+enum UpdateState {
+    Idle,
+    /// A short message ("up to date", an error); dismissable.
+    Note { text: String, error: bool },
+    Available(updater::Release),
+    /// Installed by something else (Homebrew, a Linux package): show what to run.
+    Manual { release: updater::Release, text: String, command: Option<String> },
+    Busy(String),
+    Ready(updater::Release),
+}
 
 /// What is being dragged while a tab is moved: its position and a title for the drag preview.
 #[derive(Clone)]
@@ -46,6 +60,8 @@ pub struct Workspace {
     tabs: Vec<Tab>,
     active: usize,
     last_title: String,
+    update: UpdateState,
+    prepared: Option<updater::Prepared>,
 }
 
 /// New order after moving the item at `from` to index `to` (`to` may equal the length, meaning
@@ -79,7 +95,7 @@ pub fn load_session() -> Vec<Loc> {
 
 impl Workspace {
     pub fn new(window: &mut Window, cx: &mut Context<Self>, initial: Vec<Loc>) -> Self {
-        let mut w = Self { tabs: Vec::new(), active: 0, last_title: String::new() };
+        let mut w = Self { tabs: Vec::new(), active: 0, last_title: String::new(), update: UpdateState::Idle, prepared: None };
         if initial.is_empty() {
             w.add_tab(None, window, cx);
         } else {
@@ -88,7 +104,169 @@ impl Workspace {
             }
             w.activate(0, window, cx);
         }
+        if updater::auto_check_enabled() {
+            w.check_updates(false, window, cx);
+        }
         w
+    }
+
+    fn spawn_bg<T: Send + 'static>(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        work: impl FnOnce() -> T + Send + 'static,
+        then: impl FnOnce(&mut Self, T, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        cx.spawn_in(window, async move |this, cx| {
+            let out = cx.background_executor().spawn(async move { work() }).await;
+            this.update_in(cx, |this, window, cx| then(this, out, window, cx)).ok();
+        })
+        .detach();
+    }
+
+    /// Looks for a newer release. At start-up (`manual == false`) problems and "up to date" stay
+    /// silent; from the menu the answer is always shown.
+    fn check_updates(&mut self, manual: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.update, UpdateState::Busy(_) | UpdateState::Ready(_)) {
+            return;
+        }
+        if manual {
+            self.update = UpdateState::Note { text: "Checking for updates…".into(), error: false };
+            cx.notify();
+        }
+        self.spawn_bg(window, cx, updater::check, move |this, res, _w, cx| {
+            let current = updater::current();
+            this.update = match res {
+                Ok(rel) if updater::is_newer(&rel.version, &current) => {
+                    if !manual && updater::skipped_version().as_deref() == Some(rel.version.as_str()) {
+                        UpdateState::Idle
+                    } else {
+                        UpdateState::Available(rel)
+                    }
+                }
+                Ok(_) if manual => UpdateState::Note { text: format!("Braid {current} is the latest version."), error: false },
+                Err(e) if manual => UpdateState::Note { text: format!("Could not check for updates: {e}"), error: true },
+                _ => UpdateState::Idle,
+            };
+            cx.notify();
+        });
+    }
+
+    /// The user said yes: download, verify, and get ready to install.
+    fn start_update(&mut self, rel: updater::Release, window: &mut Window, cx: &mut Context<Self>) {
+        let method = updater::method();
+        if let updater::Method::Manual { text, command } = method {
+            self.update = UpdateState::Manual { release: rel, text, command };
+            cx.notify();
+            return;
+        }
+        self.update = UpdateState::Busy(format!("Downloading Braid {}…", rel.version));
+        cx.notify();
+        let r = rel.clone();
+        self.spawn_bg(window, cx, move || updater::prepare(&r, &method), move |this, res, _w, cx| {
+            match res {
+                Ok(p) => {
+                    this.prepared = Some(p);
+                    this.update = UpdateState::Ready(rel);
+                }
+                Err(e) => this.update = UpdateState::Note { text: format!("The update was not installed: {e}"), error: true },
+            }
+            cx.notify();
+        });
+    }
+
+    fn restart_to_update(&mut self, cx: &mut Context<Self>) {
+        let Some(p) = self.prepared.take() else { return };
+        match updater::apply(&p) {
+            Ok(()) => cx.quit(),
+            Err(e) => {
+                self.update = UpdateState::Note { text: format!("The update was not installed: {e}"), error: true };
+                cx.notify();
+            }
+        }
+    }
+
+    fn update_banner(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let current = updater::current();
+        let row = || {
+            div()
+                .flex_none()
+                .min_h(px(36.))
+                .flex()
+                .items_center()
+                .gap_2()
+                .px_3()
+                .py_1()
+                .bg(theme::panel_alt())
+                .border_b_1()
+                .border_color(theme::border())
+                .text_size(px(12.))
+                .text_color(theme::text())
+        };
+        let dismiss = |cx: &mut Context<Self>| {
+            button("update-later", "Later").on_click(cx.listener(|this, _, _, cx| {
+                this.update = UpdateState::Idle;
+                cx.notify();
+            }))
+        };
+        Some(match &self.update {
+            UpdateState::Idle => return None,
+            UpdateState::Note { text, error } => row()
+                .child(div().flex_1().text_color(if *error { theme::red() } else { theme::dim() }).child(text.clone()))
+                .child(button("update-ok", "OK").on_click(cx.listener(|this, _, _, cx| {
+                    this.update = UpdateState::Idle;
+                    cx.notify();
+                })))
+                .into_any_element(),
+            UpdateState::Busy(text) => row().child(div().flex_1().text_color(theme::dim()).child(text.clone())).into_any_element(),
+            UpdateState::Available(rel) => {
+                let (r1, v) = (rel.clone(), rel.version.clone());
+                let page = rel.page.clone();
+                row()
+                    .child(div().flex_1().child(format!("Braid {} is available. You have {current}.", rel.version)))
+                    .child(button("update-notes", "What's new").on_click(cx.listener(move |_, _, _, cx| cx.open_url(&page))))
+                    .child(primary_button("update-now", "Update", true).on_click(cx.listener(move |this, _, w, cx| this.start_update(r1.clone(), w, cx))))
+                    .child(dismiss(cx))
+                    .child(button("update-skip", "Skip this version").on_click(cx.listener(move |this, _, _, cx| {
+                        updater::skip_version(&v);
+                        this.update = UpdateState::Idle;
+                        cx.notify();
+                    })))
+                    .into_any_element()
+            }
+            UpdateState::Manual { release, text, command } => {
+                let page = release.page.clone();
+                let cmd = command.clone();
+                row()
+                    .child(
+                        div()
+                            .flex_1()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_2()
+                            .child(format!("Braid {}: {text}", release.version))
+                            .when_some(command.clone(), |d, c| d.child(div().px_2().rounded_sm().bg(theme::bg()).font_family("Menlo").child(c))),
+                    )
+                    .when_some(cmd, |d, c| {
+                        d.child(button("update-copy", "Copy command").on_click(cx.listener(move |_, _, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(c.clone()))
+                        })))
+                    })
+                    .child(button("update-page", "Releases page").on_click(cx.listener(move |_, _, _, cx| cx.open_url(&page))))
+                    .child(dismiss(cx))
+                    .into_any_element()
+            }
+            UpdateState::Ready(rel) => row()
+                .child(div().flex_1().child(format!("Braid {} is ready. Restart to finish updating.", rel.version)))
+                .child(primary_button("update-restart", "Restart now", true).on_click(cx.listener(|this, _, _, cx| this.restart_to_update(cx))))
+                .child(button("update-ready-later", "Later").on_click(cx.listener(|this, _, _, cx| {
+                    // Keep the downloaded update; the banner is hidden until the next check.
+                    this.update = UpdateState::Idle;
+                    cx.notify();
+                })))
+                .into_any_element(),
+        })
     }
 
     fn add_tab(&mut self, loc: Option<Loc>, window: &mut Window, cx: &mut Context<Self>) {
@@ -316,6 +494,7 @@ impl Render for Workspace {
         div()
             .key_context("Workspace")
             .on_action(cx.listener(|this, _: &NewTab, w, cx| this.add_tab(None, w, cx)))
+            .on_action(cx.listener(|this, _: &CheckForUpdates, w, cx| this.check_updates(true, w, cx)))
             .on_action(cx.listener(|this, _: &CloseTab, w, cx| {
                 let a = this.active;
                 this.close(a, w, cx)
@@ -333,6 +512,7 @@ impl Render for Workspace {
             .flex_col()
             .bg(theme::bg())
             .child(bar)
+            .children(self.update_banner(cx))
             .child(div().flex_1().min_h_0().child(view))
     }
 }

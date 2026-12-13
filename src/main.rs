@@ -17,6 +17,8 @@ macro_rules! modk {
 
 mod accounts;
 mod app;
+mod net;
+mod updater;
 mod conflict;
 mod git;
 mod graph;
@@ -59,7 +61,11 @@ fn main() {
         cx.set_menus(vec![
             Menu {
                 name: "Braid".into(),
-                items: vec![MenuItem::action("Quit Braid", app::Quit)],
+                items: vec![
+                    MenuItem::action("Check for Updates…", workspace::CheckForUpdates),
+                    MenuItem::separator(),
+                    MenuItem::action("Quit Braid", app::Quit),
+                ],
                 disabled: false,
             },
             Menu {
