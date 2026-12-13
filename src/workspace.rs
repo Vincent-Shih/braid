@@ -225,7 +225,7 @@ impl Workspace {
                 row()
                     .child(div().flex_1().child(format!("Braid {} is available. You have {current}.", rel.version)))
                     .child(button("update-notes", "What's new").on_click(cx.listener(move |_, _, _, cx| cx.open_url(&page))))
-                    .child(primary_button("update-now", "Update", true).on_click(cx.listener(move |this, _, w, cx| this.start_update(r1.clone(), w, cx))))
+                    .child(primary_button("update-now", "Update", true).px_3().h(px(28.)).text_size(px(12.)).on_click(cx.listener(move |this, _, w, cx| this.start_update(r1.clone(), w, cx))))
                     .child(dismiss(cx))
                     .child(button("update-skip", "Skip this version").on_click(cx.listener(move |this, _, _, cx| {
                         updater::skip_version(&v);
@@ -259,7 +259,7 @@ impl Workspace {
             }
             UpdateState::Ready(rel) => row()
                 .child(div().flex_1().child(format!("Braid {} is ready. Restart to finish updating.", rel.version)))
-                .child(primary_button("update-restart", "Restart now", true).on_click(cx.listener(|this, _, _, cx| this.restart_to_update(cx))))
+                .child(primary_button("update-restart", "Restart now", true).px_3().h(px(28.)).text_size(px(12.)).on_click(cx.listener(|this, _, _, cx| this.restart_to_update(cx))))
                 .child(button("update-ready-later", "Later").on_click(cx.listener(|this, _, _, cx| {
                     // Keep the downloaded update; the banner is hidden until the next check.
                     this.update = UpdateState::Idle;
