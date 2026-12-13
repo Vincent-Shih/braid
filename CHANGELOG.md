@@ -7,6 +7,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Added
+- Drag repository tabs to reorder them; the order is remembered.
 - Link a GitHub account (device sign-in, token kept in the system keychain) and pick repositories from a searchable list in **Clone from My Account…**.
 
 ### Fixed

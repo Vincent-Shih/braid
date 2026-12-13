@@ -12,6 +12,31 @@ use crate::theme;
 
 actions!(workspace, [NewTab, CloseTab, NextTab, PrevTab]);
 
+/// What is being dragged while a tab is moved: its position and a title for the drag preview.
+#[derive(Clone)]
+struct DraggedTab {
+    from: usize,
+    title: String,
+}
+
+impl Render for DraggedTab {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px_3()
+            .h(px(28.))
+            .flex()
+            .items_center()
+            .rounded_md()
+            .bg(theme::panel())
+            .border_1()
+            .border_color(theme::accent())
+            .text_color(theme::text())
+            .text_size(px(12.))
+            .opacity(0.9)
+            .child(self.title.clone())
+    }
+}
+
 struct Tab {
     view: Entity<RepoView>,
     _subs: Vec<Subscription>,
@@ -21,6 +46,19 @@ pub struct Workspace {
     tabs: Vec<Tab>,
     active: usize,
     last_title: String,
+}
+
+/// New order after moving the item at `from` to index `to` (`to` may equal the length, meaning
+/// "to the end"), as indexes into the old order, plus where the active item ends up.
+fn reordered<T>(items: &[T], active: usize, from: usize, to: usize) -> (Vec<usize>, usize) {
+    let mut order: Vec<usize> = (0..items.len()).collect();
+    if from >= items.len() {
+        return (order, active);
+    }
+    let moved = order.remove(from);
+    order.insert(to.min(order.len()), moved);
+    let active = order.iter().position(|&i| i == active.min(items.len().saturating_sub(1))).unwrap_or(0);
+    (order, active)
 }
 
 fn session_file() -> Option<PathBuf> {
@@ -123,6 +161,21 @@ impl Workspace {
         self.activate(next, window, cx);
     }
 
+    /// Move the tab at `from` so that it ends up at index `to` (`to` may be one past the last
+    /// tab, meaning "to the end"). The active tab stays the same repository.
+    fn move_tab(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
+        if from >= self.tabs.len() || from == to {
+            return;
+        }
+        let ids: Vec<EntityId> = self.tabs.iter().map(|t| t.view.entity_id()).collect();
+        let (order, active) = reordered(&ids, self.active, from, to);
+        let mut old: Vec<Option<Tab>> = std::mem::take(&mut self.tabs).into_iter().map(Some).collect();
+        self.tabs = order.into_iter().filter_map(|i| old[i].take()).collect();
+        self.active = active;
+        self.save_session(cx);
+        cx.notify();
+    }
+
     fn save_session(&self, cx: &App) {
         let Some(f) = session_file() else { return };
         let locs: Vec<String> = self
@@ -171,9 +224,16 @@ impl Render for Workspace {
             .border_b_1()
             .border_color(theme::border());
         for (i, title, host, is_active) in tabs {
+            let ghost = DraggedTab { from: i, title: title.clone() };
             bar = bar.child(
                 div()
                     .id(("tab", i))
+                    .on_drag(ghost, |d, _offset, _w, cx| cx.new(|_| d.clone()))
+                    .drag_over::<DraggedTab>(|s, _, _, _| s.bg(theme::hover()).border_l_2().border_color(theme::accent()))
+                    .on_drop(cx.listener(move |this, d: &DraggedTab, _w, cx| {
+                        cx.stop_propagation();
+                        this.move_tab(d.from, i, cx)
+                    }))
                     .flex()
                     .items_center()
                     .gap_2()
@@ -240,6 +300,18 @@ impl Render for Workspace {
                 .on_click(cx.listener(|this, _, w, cx| this.add_tab(None, w, cx)))
                 .child("+"),
         );
+        // Dropping on the empty space after the last tab moves the tab to the end.
+        bar = bar.child(
+            div()
+                .id("tab-tail")
+                .flex_1()
+                .h_full()
+                .drag_over::<DraggedTab>(|s, _, _, _| s.border_b_2().border_color(theme::accent()))
+                .on_drop(cx.listener(|this, d: &DraggedTab, _w, cx| {
+                    let end = this.tabs.len();
+                    this.move_tab(d.from, end, cx)
+                })),
+        );
 
         div()
             .key_context("Workspace")
@@ -262,5 +334,26 @@ impl Render for Workspace {
             .bg(theme::bg())
             .child(bar)
             .child(div().flex_1().min_h_0().child(view))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::reordered;
+
+    #[test]
+    fn dragging_a_tab_reorders_and_active_follows_its_repository() {
+        let t = ["a", "b", "c", "d"];
+        // a dropped on c lands at index 2.
+        assert_eq!(reordered(&t, 0, 0, 2), (vec![1, 2, 0, 3], 2));
+        // d -> onto a: d goes first.
+        assert_eq!(reordered(&t, 1, 3, 0), (vec![3, 0, 1, 2], 2));
+        // b (active) -> end.
+        assert_eq!(reordered(&t, 1, 1, 4), (vec![0, 2, 3, 1], 3));
+        // moving a tab that is not active shifts the active index only if it crosses it.
+        assert_eq!(reordered(&t, 3, 0, 2), (vec![1, 2, 0, 3], 3));
+        assert_eq!(reordered(&t, 2, 0, 3), (vec![1, 2, 3, 0], 1));
+        // out-of-range source leaves everything alone.
+        assert_eq!(reordered(&t, 2, 9, 0), (vec![0, 1, 2, 3], 2));
     }
 }
