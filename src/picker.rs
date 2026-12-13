@@ -27,6 +27,8 @@ pub struct Cloud {
     pub repos: Vec<RepoEntry>,
     pub pending: usize,
     pub errors: Vec<String>,
+    /// Keys (`RepoEntry::key`) of the repositories ticked for cloning.
+    pub checked: Vec<String>,
 }
 
 const REPO_PLACEHOLDER: &str = "Search your repositories by name or description…";
@@ -300,7 +302,7 @@ impl RepoView {
                 }
             }
             (Stage::Browse { host, .. }, Item::GoTo(p)) => self.picker_browse(host, p, window, cx),
-            (_, Item::Repo(r)) => self.picker_pick_repo(*r, window, cx),
+            (_, Item::Repo(r)) => self.picker_toggle_repo(&r, cx),
             (_, Item::AddAccount(prov, private)) => self.picker_sign_in(prov, private, window, cx),
             (_, Item::SignOut(a)) => {
                 accounts::sign_out(&a);
@@ -313,6 +315,10 @@ impl RepoView {
 
     /// ⌘/Ctrl+Enter while browsing: open the folder being shown.
     pub fn picker_open_here(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.picker.as_ref().map(|p| &p.stage), Some(Stage::Repos)) {
+            self.picker_clone_selected(window, cx);
+            return;
+        }
         if let Some(Stage::Browse { host, listing: Some(l), .. }) = self.picker.as_ref().map(|p| p.stage.clone()) {
             self.picker_open(remote_loc(&host, &l.path), window, cx);
         }
@@ -451,7 +457,8 @@ impl RepoView {
         let mut repos: Vec<RepoEntry> = accounts.iter().flat_map(accounts::cached_repos).collect();
         repos.sort_by(|a, b| b.pushed.cmp(&a.pushed));
         if let Some(p) = self.picker.as_mut() {
-            p.cloud = Cloud { accounts: accounts.clone(), repos, pending: accounts.len(), errors: Vec::new() };
+            let checked = std::mem::take(&mut p.cloud.checked);
+            p.cloud = Cloud { accounts: accounts.clone(), repos, pending: accounts.len(), errors: Vec::new(), checked };
         }
         for a in accounts {
             let acct = a.clone();
@@ -481,12 +488,46 @@ impl RepoView {
         self.picker_filter_changed(cx);
     }
 
-    fn picker_pick_repo(&mut self, r: RepoEntry, window: &mut Window, cx: &mut Context<Self>) {
+    /// Tick or untick a repository.
+    fn picker_toggle_repo(&mut self, r: &RepoEntry, cx: &mut Context<Self>) {
+        if let Some(p) = self.picker.as_mut() {
+            let k = r.key();
+            match p.cloud.checked.iter().position(|x| *x == k) {
+                Some(i) => {
+                    p.cloud.checked.remove(i);
+                }
+                None => p.cloud.checked.push(k),
+            }
+        }
+        cx.notify();
+    }
+
+    /// Clone the ticked repositories (or, if none is ticked, the highlighted one).
+    pub fn picker_clone_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let rows = self.picker_rows(cx);
+        let Some(p) = self.picker.as_ref() else { return };
+        let mut repos: Vec<RepoEntry> = p.cloud.repos.iter().filter(|r| p.cloud.checked.contains(&r.key())).cloned().collect();
+        if repos.is_empty() {
+            if let Some(Item::Repo(r)) = rows.get(p.selected).map(|r| r.item.clone()) {
+                repos.push(*r);
+            }
+        }
+        if repos.is_empty() {
+            return;
+        }
         self.close_picker(window, cx);
         self.open_clone_dialog(window, cx);
-        let url = r.https_url.clone();
-        self.prompt_input.update(cx, |i, cx| i.set_text(&url, window, cx));
-        self.clone_auth = Some((url, r.account));
+        if repos.len() == 1 {
+            let r = repos.remove(0);
+            let url = r.https_url.clone();
+            self.prompt_input.update(cx, |i, cx| i.set_text(&url, window, cx));
+            self.clone_auth = Some((url, r.account));
+        } else {
+            self.prompt_input.update(cx, |i, cx| i.set_text("", window, cx));
+            self.clone_multi = repos;
+            let h = self.clone_dest_input.focus_handle(cx);
+            window.focus(&h, cx);
+        }
         cx.notify();
     }
 

@@ -11,7 +11,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Added
 - Update checks: a non-blocking notice at start-up when a newer release exists, and **Braid > Check for Updates…**. Updating needs your confirmation, verifies the SHA-256 and (macOS) the signature, and restarts only when you agree. Homebrew and Linux package installs are shown the command to run.
 - Drag repository tabs to reorder them; the order is remembered.
-- Link a GitHub account (device sign-in, token kept in the system keychain) and pick repositories from a searchable list in **Clone from My Account…**.
+- Link a GitHub account (device sign-in, token kept in the system keychain) and pick repositories from a searchable list in **Clone from My Account…**. Tick several repositories to clone them all at once.
 
 ### Fixed
 - The clone test no longer fails on Windows because of CRLF line endings.

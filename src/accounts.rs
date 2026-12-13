@@ -68,8 +68,13 @@ impl Provider {
         "https://github.com/login/oauth/access_token"
     }
 
-    fn api(self) -> &'static str {
-        "https://api.github.com"
+    fn api(self) -> String {
+        // Development builds can point at a local stand-in server (never compiled into releases).
+        #[cfg(debug_assertions)]
+        if let Ok(url) = std::env::var("BRAID_GITHUB_API") {
+            return url;
+        }
+        "https://api.github.com".into()
     }
 
     /// `private`: also read private repositories (GitHub offers no read-only scope for them).
@@ -85,7 +90,7 @@ pub struct Account {
 }
 
 impl Account {
-    fn key(&self) -> String {
+    pub fn key(&self) -> String {
         format!("{}:{}", self.provider.id(), self.login)
     }
 
@@ -273,6 +278,10 @@ fn store_tokens(a: &Account, t: &Tokens) -> Result<()> {
 
 /// A currently valid access token, refreshed first when it is about to expire.
 pub fn access_token(a: &Account) -> Result<String> {
+    #[cfg(debug_assertions)]
+    if let Ok(t) = std::env::var("BRAID_TEST_TOKEN") {
+        return Ok(t);
+    }
     let t = load_tokens(a).ok_or_else(|| anyhow!("{} is signed out. Sign in again.", a.label()))?;
     let stale = t.expires_at.is_some_and(|e| e <= now() + 60);
     if !stale {
@@ -444,6 +453,13 @@ pub struct RepoEntry {
     pub private: bool,
     pub description: String,
     pub pushed: String,
+}
+
+impl RepoEntry {
+    /// Identifies the repository across accounts (the same name can exist under two accounts).
+    pub fn key(&self) -> String {
+        format!("{}/{}", self.account.key(), self.full_name)
+    }
 }
 
 fn parse_repos(body: &str, account: &Account) -> Result<Vec<RepoEntry>> {

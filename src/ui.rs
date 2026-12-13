@@ -1592,7 +1592,11 @@ impl RepoView {
                 } else {
                     None
                 };
-                hint = if n == 0 { "↑↓ select   Enter choose   Esc close".into() } else { "↑↓ select   Enter clone this   Esc close   (type “sign out” to remove an account)".into() };
+                hint = match (n, p.cloud.checked.len()) {
+                    (0, _) => "↑↓ select   Enter choose   Esc close".into(),
+                    (_, 0) => format!("↑↓ select   Enter tick/untick   {MOD}Enter clone   Esc close   (type “sign out” to remove an account)"),
+                    (_, k) => format!("{k} selected   Enter tick/untick   {MOD}Enter clone selected   Esc close"),
+                };
             }
             Stage::SignIn { provider, code, error } => {
                 header = Some(format!("Sign in to {}", provider.name()));
@@ -1622,6 +1626,7 @@ impl RepoView {
             }
         }
         let selected = p.selected;
+        let checked_n = if matches!(p.stage, Stage::Repos) { p.cloud.checked.len() } else { 0 };
         let mut list = div().id("picker-list").flex().flex_col().max_h(px(360.)).overflow_y_scroll().track_scroll(&self.picker_scroll);
         if show_rows {
             for (i, r) in rows.iter().enumerate() {
@@ -1633,8 +1638,9 @@ impl RepoView {
                     Item::Host(_) | Item::Connect(_) => "⌁",
                     Item::Recent(_) | Item::OpenLoc(_) | Item::Local(_) => "●",
                     Item::GoTo(_) => "→",
-                    Item::Repo(r) if r.private => "🔒",
-                    Item::Repo(_) => "◆",
+                    Item::Repo(r) => {
+                        if p.cloud.checked.contains(&r.key()) { "☑" } else { "☐" }
+                    }
                     Item::AddAccount(..) => "＋",
                     Item::SignOut(_) => "⎋",
                 };
@@ -1708,7 +1714,26 @@ impl RepoView {
                                 .border_color(theme::border())
                                 .text_size(px(11.))
                                 .text_color(theme::faint())
-                                .child(hint),
+                                .child(div().flex_1().truncate().child(hint))
+                                .when(checked_n > 0, |d| {
+                                    d.child(
+                                        div()
+                                            .id("picker-clone-selected")
+                                            .flex_none()
+                                            .px_2()
+                                            .h(px(20.))
+                                            .flex()
+                                            .items_center()
+                                            .rounded_sm()
+                                            .cursor_pointer()
+                                            .bg(theme::accent())
+                                            .text_color(rgb(0xffffff))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .hover(|s| s.opacity(0.88))
+                                            .on_click(cx.listener(|this, _, w, cx| this.picker_clone_selected(w, cx)))
+                                            .child(format!("Clone {checked_n} selected")),
+                                    )
+                                }),
                         ),
                 ),
         )
@@ -1723,10 +1748,13 @@ impl RepoView {
         let danger = matches!(&p.kind, PromptKind::Confirm { .. });
         let is_open_path = matches!(&p.kind, PromptKind::OpenRemote);
         let is_clone = matches!(&p.kind, PromptKind::Clone);
+        let multi = is_clone && !self.clone_multi.is_empty();
         let clone_preview = if is_clone {
             let name = git::repo_name_from_url(&crate::picker::halfwidth(self.prompt_input.read(cx).text()));
             let dir = crate::picker::halfwidth(self.clone_dest_input.read(cx).text().trim());
-            if name.is_empty() || dir.is_empty() {
+            if multi {
+                if dir.is_empty() { String::new() } else { format!("Will create a folder for each repository in {}", crate::remote::expand_tilde(&dir).display()) }
+            } else if name.is_empty() || dir.is_empty() {
                 String::new()
             } else {
                 format!("Will create {}", crate::remote::expand_tilde(&dir).join(name).display())
@@ -1778,7 +1806,26 @@ impl RepoView {
                         .map(|d| match confirm_text {
                             Some(t) => d.child(div().text_color(theme::dim()).child(t)),
                             None => d
-                                .child(self.prompt_input.clone())
+                                .when(!multi, |d| d.child(self.prompt_input.clone()))
+                                .when(multi, |d| {
+                                    let names = crate::app::clone_folder_names(&self.clone_multi);
+                                    let shown = names.iter().take(6).cloned().collect::<Vec<_>>().join(", ");
+                                    let more = names.len().saturating_sub(6);
+                                    d.child(
+                                        div()
+                                            .px_3()
+                                            .py_2()
+                                            .rounded_md()
+                                            .bg(theme::panel_alt())
+                                            .border_1()
+                                            .border_color(theme::border())
+                                            .flex()
+                                            .flex_col()
+                                            .gap_1()
+                                            .child(div().font_weight(FontWeight::BOLD).child(format!("{} repositories selected", names.len())))
+                                            .child(div().text_size(px(12.)).text_color(theme::dim()).child(if more > 0 { format!("{shown} and {more} more") } else { shown })),
+                                    )
+                                })
                                 .when(is_clone, |d| {
                                     d.child(
                                         div().flex().child(
@@ -1816,7 +1863,7 @@ impl RepoView {
                                                 div()
                                                     .text_size(px(11.))
                                                     .text_color(theme::dim())
-                                                    .child("HTTPS or SSH address. Sign-in uses your SSH keys / ssh-agent or your git credential helper."),
+                                                    .child(if multi { "Each repository is cloned with the account it was listed under." } else { "HTTPS or SSH address. Sign-in uses your SSH keys / ssh-agent or your git credential helper." }),
                                             ),
                                     )
                                 })

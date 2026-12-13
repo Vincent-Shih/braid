@@ -117,6 +117,8 @@ pub struct RepoView {
     pub clone_dest_input: Entity<TextInput>,
     /// The account a repository picked from the account list should be cloned with.
     pub clone_auth: Option<(String, crate::accounts::Account)>,
+    /// Several repositories ticked in the account list, to be cloned together.
+    pub clone_multi: Vec<crate::accounts::RepoEntry>,
     pub git_missing: bool,
     pub password_input: Entity<TextInput>,
     pub picker: Option<Picker>,
@@ -217,6 +219,7 @@ impl RepoView {
             prompt_input,
             clone_dest_input,
             clone_auth: None,
+            clone_multi: Vec::new(),
             git_missing: git::git_version().is_none(),
             password_input,
             picker: None,
@@ -332,6 +335,7 @@ impl RepoView {
 
     pub fn open_clone_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.clone_auth = None;
+        self.clone_multi.clear();
         self.open_prompt(
             PromptKind::Clone,
             "Clone repository".into(),
@@ -421,6 +425,76 @@ impl RepoView {
                         cx.emit(RepoEvent::OpenInNewTab(Loc::local(path)));
                     }
                     Err(e) => this.show_toast(format!("Clone failed: {e}"), true, cx),
+                }
+                cx.notify();
+            },
+        );
+    }
+
+    /// Clone every repository ticked in the account list into `<dir>/<name>`, then open them all.
+    fn start_clone_many(&mut self, dir: String, p: Prompt, window: &mut Window, cx: &mut Context<Self>) {
+        let again = |this: &mut Self, p: Prompt| this.prompt = Some(Prompt { kind: PromptKind::Clone, ..p });
+        if dir.is_empty() {
+            self.show_toast("Choose a folder to clone into".into(), true, cx);
+            again(self, p);
+            return;
+        }
+        let parent = remote::expand_tilde(&dir);
+        if parent.exists() && !parent.is_dir() {
+            self.show_toast(format!("{} is not a folder", parent.display()), true, cx);
+            again(self, p);
+            return;
+        }
+        let names = clone_folder_names(&self.clone_multi);
+        let jobs: Vec<(crate::accounts::RepoEntry, std::path::PathBuf)> =
+            self.clone_multi.iter().cloned().zip(names.iter().map(|n| parent.join(n))).collect();
+        let (todo, skipped): (Vec<_>, Vec<_>) = jobs.into_iter().partition(|(_, t)| {
+            !std::fs::read_dir(t).map(|mut d| d.next().is_some()).unwrap_or(t.is_file())
+        });
+        if todo.is_empty() {
+            self.show_toast("Every selected folder already exists and is not empty".into(), true, cx);
+            again(self, p);
+            return;
+        }
+        remote::save_clone_dir(&parent);
+        let total = todo.len();
+        let skipped_n = skipped.len();
+        self.busy = Some(format!("Cloning {total} repositories…"));
+        cx.notify();
+        self.spawn_bg(
+            window,
+            cx,
+            move || {
+                let mut done = Vec::new();
+                let mut failed = Vec::new();
+                for (r, target) in todo {
+                    match git::clone_repo(&r.https_url, &target, std::slice::from_ref(&r.account)) {
+                        Ok(used) => {
+                            if let Some(a) = used {
+                                crate::accounts::remember_repo(&target, &a);
+                            }
+                            done.push(target);
+                        }
+                        Err(e) => failed.push(format!("{}: {}", r.full_name, e.to_string().lines().next().unwrap_or(""))),
+                    }
+                }
+                (done, failed)
+            },
+            move |this, (done, failed), _window, cx| {
+                this.busy = None;
+                let mut msg = format!("Cloned {} of {total}", done.len());
+                if skipped_n > 0 {
+                    msg.push_str(&format!(", skipped {skipped_n} that already exist"));
+                }
+                if let Some(first) = failed.first() {
+                    msg.push_str(&format!(". Failed: {first}"));
+                    if failed.len() > 1 {
+                        msg.push_str(&format!(" (+{} more)", failed.len() - 1));
+                    }
+                }
+                this.show_toast(msg, !failed.is_empty(), cx);
+                for path in done {
+                    cx.emit(RepoEvent::OpenInNewTab(Loc::local(path)));
                 }
                 cx.notify();
             },
@@ -886,6 +960,10 @@ impl RepoView {
             }
             PromptKind::Clone => {
                 let dir = crate::picker::halfwidth(self.clone_dest_input.read(cx).text().trim());
+                if !self.clone_multi.is_empty() {
+                    self.start_clone_many(dir, p, window, cx);
+                    return;
+                }
                 self.start_clone(crate::picker::halfwidth(&text), dir, p, window, cx);
             }
             PromptKind::Confirm { op, .. } => self.exec_op(op, window, cx),
@@ -1149,4 +1227,41 @@ pub fn init_actions(cx: &mut App) {
         KeyBinding::new("escape", DialogCancel, Some("Root")),
     ]);
     cx.on_action(|_: &Quit, cx| cx.quit());
+}
+
+/// Folder names for a batch of repositories: the repository name, or `owner-name` when two
+/// selected repositories share a name.
+pub fn clone_folder_names(repos: &[crate::accounts::RepoEntry]) -> Vec<String> {
+    let base = |r: &crate::accounts::RepoEntry| r.full_name.rsplit('/').next().unwrap_or(&r.full_name).to_string();
+    repos
+        .iter()
+        .map(|r| {
+            let n = base(r);
+            if repos.iter().filter(|o| base(o) == n).count() > 1 { r.full_name.replace('/', "-") } else { n }
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod clone_name_tests {
+    use super::clone_folder_names;
+    use crate::accounts::{Account, Provider, RepoEntry};
+
+    fn repo(full: &str) -> RepoEntry {
+        RepoEntry {
+            account: Account { provider: Provider::GitHub, login: "me".into() },
+            full_name: full.into(),
+            https_url: String::new(),
+            ssh_url: String::new(),
+            private: false,
+            description: String::new(),
+            pushed: String::new(),
+        }
+    }
+
+    #[test]
+    fn same_names_get_the_owner_prefix() {
+        let r = [repo("a/api"), repo("b/api"), repo("a/web")];
+        assert_eq!(clone_folder_names(&r), ["a-api", "b-api", "web"]);
+    }
 }
