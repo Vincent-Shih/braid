@@ -34,6 +34,36 @@ fn with_alpha(c: Rgba, a: f32) -> Rgba {
     Rgba { a, ..c }
 }
 
+/// Crisp vector magnifying-glass icon drawn with GPUI primitives (avoids tiny/inconsistent
+/// Unicode glyphs across macOS, Windows and Linux system fonts).
+fn search_icon(sz: f32, color: Rgba) -> impl IntoElement {
+    div().flex_none().w(px(sz)).h(px(sz)).child(
+        canvas(
+            |_, _, _| (),
+            move |bounds, _, window, _| {
+                let s = bounds.size.width.min(bounds.size.height);
+                let ox = bounds.origin.x + (bounds.size.width - s) / 2.0;
+                let oy = bounds.origin.y + (bounds.size.height - s) / 2.0;
+                let r = s * 0.31;
+                let cx = ox + s * 0.41;
+                let cy = oy + s * 0.41;
+                let stroke = (s * 0.115).max(px(1.4));
+                let ring = Bounds::new(point(cx - r, cy - r), size(r * 2.0, r * 2.0));
+                window.paint_quad(quad(ring, r, rgba(0x00000000), stroke, color, BorderStyle::default()));
+
+                let d = r * 0.707;
+                let mut handle = PathBuilder::stroke((s * 0.125).max(px(1.5)));
+                handle.move_to(point(cx + d, cy + d));
+                handle.line_to(point(ox + s * 0.90, oy + s * 0.90));
+                if let Ok(path) = handle.build() {
+                    window.paint_path(path, color);
+                }
+            },
+        )
+        .size_full(),
+    )
+}
+
 /// VS Code style panel icon: an outlined square with one side strip, filled while that panel is shown.
 fn panel_toggle(id: &'static str, left: bool, shown: bool) -> Stateful<Div> {
     let strip = div()
@@ -552,19 +582,19 @@ impl RepoView {
     }
 
     fn find_trigger_btn(&self, id: &'static str, cx: &mut Context<Self>) -> impl IntoElement {
+        let icon_color = if self.find.open { theme::accent() } else { theme::dim() };
         div()
             .id(id)
             .flex_none()
-            .w(px(22.))
-            .h(px(20.))
+            .w(px(24.))
+            .h(px(22.))
             .flex()
             .items_center()
             .justify_center()
             .rounded_sm()
             .cursor_pointer()
-            .text_size(px(13.))
-            .when(self.find.open, |d| d.bg(with_alpha(theme::accent(), 0.22)).text_color(theme::accent()))
-            .when(!self.find.open, |d| d.text_color(theme::dim()).hover(|s| s.bg(theme::hover()).text_color(theme::text())))
+            .when(self.find.open, |d| d.bg(with_alpha(theme::accent(), 0.22)))
+            .when(!self.find.open, |d| d.hover(|s| s.bg(theme::hover())))
             .on_click(cx.listener(|this, _, w, cx| {
                 if this.find.open {
                     this.close_find(w, cx);
@@ -572,7 +602,7 @@ impl RepoView {
                     this.open_find(w, cx);
                 }
             }))
-            .child("⌕")
+            .child(search_icon(14., icon_color))
     }
 
     fn find_floating(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
@@ -632,7 +662,7 @@ impl RepoView {
                 .border_color(theme::border())
                 .shadow_lg()
                 .occlude()
-                .child(div().flex_none().text_size(px(12.)).text_color(theme::dim()).child("⌕"))
+                .child(search_icon(14., theme::dim()))
                 .child(div().w(px(210.)).child(self.find_input.clone()))
                 .child(
                     div()
@@ -985,14 +1015,17 @@ impl RepoView {
                 div()
                     .id("sb-filter-icon")
                     .flex_none()
-                    .text_size(px(13.))
-                    .text_color(if filtering { theme::accent() } else { theme::dim() })
+                    .w(px(20.))
+                    .h(px(20.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
                     .cursor_pointer()
                     .on_click(cx.listener(|this, _, w, cx| {
                         let h = this.sidebar_filter_input.focus_handle(cx);
                         w.focus(&h, cx);
                     }))
-                    .child("⌕"),
+                    .child(search_icon(14., if filtering { theme::accent() } else { theme::dim() })),
             )
             .child(div().flex_1().min_w_0().child(self.sidebar_filter_input.clone()))
             .when(filtering, |d| {
@@ -1195,7 +1228,7 @@ impl RepoView {
                         hl_text(c.short().to_string(), &self.find, &MatchTarget::CommitSha(ix))
                     }),
             )
-            .child(div().flex_none().w(px(22.)))
+            .child(div().flex_none().w(px(24.)))
     }
 
     // ───────────────────────────── diff view ─────────────────────────────
