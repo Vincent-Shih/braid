@@ -6,12 +6,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-14
+
 ### Added
-- **Graph ordering toggle (`Date` / `Topo`)**: switch between chronological date order (`--date-order`, now the default so parallel branches like `dev` and `stg` interleave by time and close merge lanes immediately) and topological branch-grouped order (`--topo-order`) right from the commit graph header bar or **File > Toggle Graph Order (Date / Topo)**. Your choice is remembered across restarts.
+- **Graph ordering toggle (`Date` / `Topo`)**: switch instantaneously in memory between chronological date order (now the default so parallel branches like `dev` and `stg` interleave by time and close merge lanes immediately) and topological branch-grouped order right from the commit graph header bar or **File > Toggle Graph Order (Date / Topo)**. Your choice is remembered across restarts.
 - **Sidebar live filter**: type directly in the filter box at the top of the left sidebar to filter local branches, remote branches, tags and stashes in real time (`×` or `Esc` to clear).
 
 ### Changed
-- **Find on screen** (`Ctrl/⌘ + F`): moved the search trigger (`⌕`) to the top-right corner of the commit graph (and diff / conflict views) and turned the search bar into a compact floating box at the top-right of the graph so opening it does not shift the layout.
+- **Find on screen** (`Ctrl/⌘ + F`): moved the search trigger (crisp vector magnifying glass icon) to the top-right corner of the commit graph (and diff / conflict views) and turned the search bar into a compact floating box at the top-right of the graph so opening it does not shift the layout.
 
 ## [0.4.0] - 2026-12-14
 
@@ -75,7 +77,8 @@ First public release.
 - Native menus, an Input Method Editor (IME) friendly text field, and a dark theme.
 - Prebuilt packages for macOS (universal), Linux (x86_64, arm64) and Windows (x86_64, arm64).
 
-[Unreleased]: https://github.com/Vincent-Shih/braid/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/Vincent-Shih/braid/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/Vincent-Shih/braid/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/Vincent-Shih/braid/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/Vincent-Shih/braid/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/Vincent-Shih/braid/compare/v0.1.1...v0.2.0
