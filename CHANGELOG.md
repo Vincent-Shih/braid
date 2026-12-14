@@ -6,6 +6,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+- **Tab right-click menu & move between windows**: right-click any tab to **Move to New Window**, **Move to Window: …** (send directly to another open window and focus it), **Close Tab**, **Close Other Tabs**, or **Close Window**.
+
 ## [0.6.0] - 2026-12-14
 
 ### Added

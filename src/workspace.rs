@@ -21,11 +21,55 @@ pub struct SavedWindow {
     pub tabs: Vec<Loc>,
 }
 
-/// Live registry of every open window's saved state so saving the session never clobbers other windows.
+/// Live registry entry for one open window so sessions never clobber each other and tabs
+/// can be moved directly between windows.
+struct WindowEntry {
+    id: WindowId,
+    handle: AnyWindowHandle,
+    entity: WeakEntity<Workspace>,
+    saved: SavedWindow,
+}
+
+impl WindowEntry {
+    fn label(&self) -> String {
+        if self.saved.tabs.is_empty() {
+            "Empty window".to_string()
+        } else {
+            let ix = self.saved.active.min(self.saved.tabs.len() - 1);
+            let name = self.saved.tabs[ix].name();
+            if self.saved.tabs.len() == 1 {
+                name
+            } else {
+                format!("{name} (+{})", self.saved.tabs.len() - 1)
+            }
+        }
+    }
+}
+
 #[derive(Default)]
-struct OpenWorkspaces(Vec<(WindowId, SavedWindow)>);
+struct OpenWorkspaces(Vec<WindowEntry>);
 
 impl Global for OpenWorkspaces {}
+
+#[derive(Clone)]
+enum TabMenuAction {
+    MoveToNewWindow(usize),
+    MoveToWindow { tab: usize, handle: AnyWindowHandle, entity: WeakEntity<Workspace> },
+    CloseTab(usize),
+    CloseOtherTabs(usize),
+    CloseWindow,
+}
+
+#[derive(Clone)]
+struct TabMenuItem {
+    label: String,
+    action: Option<TabMenuAction>,
+}
+
+struct TabMenu {
+    pos: Point<Pixels>,
+    items: Vec<TabMenuItem>,
+}
 
 /// What the strip under the tabs is showing about updates.
 enum UpdateState {
@@ -75,6 +119,7 @@ pub struct Workspace {
     last_title: String,
     update: UpdateState,
     prepared: Option<updater::Prepared>,
+    tab_menu: Option<TabMenu>,
 }
 
 /// New order after moving the item at `from` to index `to` (`to` may equal the length, meaning
@@ -177,8 +222,8 @@ pub fn on_window_closed(cx: &mut App) {
     if cx.has_global::<OpenWorkspaces>() {
         let windows: Vec<SavedWindow> = {
             let reg = cx.global_mut::<OpenWorkspaces>();
-            reg.0.retain(|(id, _)| alive.contains(id));
-            reg.0.iter().map(|(_, s)| s.clone()).collect()
+            reg.0.retain(|e| alive.contains(&e.id));
+            reg.0.iter().map(|e| e.saved.clone()).collect()
         };
         write_sessions(&windows);
     }
@@ -207,7 +252,7 @@ pub fn open_window(cx: &mut App, initial: Vec<Loc>, active_tab: usize, check_upd
 
 impl Workspace {
     pub fn new(window: &mut Window, cx: &mut Context<Self>, initial: Vec<Loc>, active_tab: usize, check_updates: bool) -> Self {
-        let mut w = Self { tabs: Vec::new(), active: 0, last_title: String::new(), update: UpdateState::Idle, prepared: None };
+        let mut w = Self { tabs: Vec::new(), active: 0, last_title: String::new(), update: UpdateState::Idle, prepared: None, tab_menu: None };
         if initial.is_empty() {
             w.add_tab(None, window, cx);
         } else {
@@ -407,7 +452,8 @@ impl Workspace {
             self.activate(i, window, cx);
             return;
         }
-        if let Some(v) = from {
+        let reuse = from.or_else(|| (self.tabs.len() == 1).then(|| self.tabs[0].view.clone()));
+        if let Some(v) = reuse {
             if v.read(cx).is_blank() {
                 v.update(cx, |v, cx| v.open(loc, window, cx));
                 self.save_session(window, cx);
@@ -486,21 +532,178 @@ impl Workspace {
                 }
             }
         }
-        let wid = window.window_handle().window_id();
+        let handle = window.window_handle();
+        let wid = handle.window_id();
+        let weak = cx.entity().downgrade();
         let saved = SavedWindow { active, tabs };
         if !cx.has_global::<OpenWorkspaces>() {
             cx.set_global(OpenWorkspaces::default());
         }
         let windows: Vec<SavedWindow> = {
             let reg = cx.global_mut::<OpenWorkspaces>();
-            if let Some(entry) = reg.0.iter_mut().find(|(id, _)| *id == wid) {
-                entry.1 = saved;
+            if let Some(entry) = reg.0.iter_mut().find(|e| e.id == wid) {
+                entry.saved = saved;
             } else {
-                reg.0.push((wid, saved));
+                reg.0.push(WindowEntry { id: wid, handle, entity: weak, saved });
             }
-            reg.0.iter().map(|(_, s)| s.clone()).collect()
+            reg.0.iter().map(|e| e.saved.clone()).collect()
         };
         write_sessions(&windows);
+    }
+
+    fn open_tab_menu(&mut self, ix: usize, pos: Point<Pixels>, window: &Window, cx: &mut Context<Self>) {
+        if ix >= self.tabs.len() {
+            return;
+        }
+        let has_loc = self.tabs[ix].view.read(cx).loc().is_some();
+        let my_id = window.window_handle().window_id();
+        let mut items = Vec::new();
+        if has_loc {
+            if self.tabs.len() > 1 {
+                items.push(TabMenuItem {
+                    label: "Move to New Window".into(),
+                    action: Some(TabMenuAction::MoveToNewWindow(ix)),
+                });
+            }
+            if cx.has_global::<OpenWorkspaces>() {
+                let others: Vec<(String, AnyWindowHandle, WeakEntity<Workspace>)> = cx
+                    .global::<OpenWorkspaces>()
+                    .0
+                    .iter()
+                    .filter(|e| e.id != my_id && e.entity.upgrade().is_some())
+                    .map(|e| (e.label(), e.handle, e.entity.clone()))
+                    .collect();
+                for (label, handle, entity) in others {
+                    items.push(TabMenuItem {
+                        label: format!("Move to Window: {label}"),
+                        action: Some(TabMenuAction::MoveToWindow { tab: ix, handle, entity }),
+                    });
+                }
+            }
+            if !items.is_empty() {
+                items.push(TabMenuItem { label: String::new(), action: None });
+            }
+        }
+        items.push(TabMenuItem {
+            label: "Close Tab".into(),
+            action: Some(TabMenuAction::CloseTab(ix)),
+        });
+        if self.tabs.len() > 1 {
+            items.push(TabMenuItem {
+                label: "Close Other Tabs".into(),
+                action: Some(TabMenuAction::CloseOtherTabs(ix)),
+            });
+        }
+        if cx.windows().len() > 1 {
+            items.push(TabMenuItem { label: String::new(), action: None });
+            items.push(TabMenuItem {
+                label: "Close Window".into(),
+                action: Some(TabMenuAction::CloseWindow),
+            });
+        }
+        self.tab_menu = Some(TabMenu { pos, items });
+        cx.notify();
+    }
+
+    fn run_tab_menu_action(&mut self, action: TabMenuAction, window: &mut Window, cx: &mut Context<Self>) {
+        self.tab_menu = None;
+        match action {
+            TabMenuAction::MoveToNewWindow(ix) => {
+                let Some(loc) = self.tabs.get(ix).and_then(|t| t.view.read(cx).loc()) else {
+                    cx.notify();
+                    return;
+                };
+                self.close(ix, window, cx);
+                open_window(cx, vec![loc], 0, false);
+            }
+            TabMenuAction::MoveToWindow { tab, handle, entity } => {
+                let Some(loc) = self.tabs.get(tab).and_then(|t| t.view.read(cx).loc()) else {
+                    cx.notify();
+                    return;
+                };
+                let close_this_window = self.tabs.len() == 1 && cx.windows().len() > 1;
+                if close_this_window {
+                    window.remove_window();
+                } else {
+                    self.close(tab, window, cx);
+                }
+                let _ = handle.update(cx, |_, target_window, cx| {
+                    if let Some(ws) = entity.upgrade() {
+                        ws.update(cx, |ws, cx| ws.open_loc(None, loc, target_window, cx));
+                    }
+                    target_window.activate_window();
+                });
+            }
+            TabMenuAction::CloseTab(ix) => self.close(ix, window, cx),
+            TabMenuAction::CloseOtherTabs(ix) => {
+                if ix < self.tabs.len() {
+                    let keep = self.tabs.remove(ix);
+                    self.tabs = vec![keep];
+                    self.active = usize::MAX;
+                    self.activate(0, window, cx);
+                }
+            }
+            TabMenuAction::CloseWindow => window.remove_window(),
+        }
+    }
+
+    fn tab_menu_overlay(&self, viewport: Size<Pixels>, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let menu = self.tab_menu.as_ref()?;
+        const W: f32 = 250.0;
+        let h: f32 = menu.items.iter().map(|i| if i.action.is_some() { 28.0 } else { 9.0 }).sum::<f32>() + 8.0;
+        let x = menu.pos.x.min(viewport.width - px(W + 8.)).max(px(4.));
+        let y = menu.pos.y.min(viewport.height - px(h + 8.)).max(px(4.));
+
+        let mut list = div()
+            .absolute()
+            .left(x)
+            .top(y)
+            .w(px(W))
+            .py_1()
+            .rounded_lg()
+            .bg(theme::panel_alt())
+            .border_1()
+            .border_color(theme::border())
+            .shadow_lg()
+            .occlude();
+        for (i, item) in menu.items.iter().enumerate() {
+            match item.action.clone() {
+                None => list = list.child(div().my(px(4.)).h(px(1.)).bg(theme::border())),
+                Some(action) => {
+                    list = list.child(
+                        div()
+                            .id(("tmi", i))
+                            .h(px(28.))
+                            .mx_1()
+                            .px_3()
+                            .flex()
+                            .items_center()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .text_size(px(12.))
+                            .text_color(theme::text())
+                            .hover(|s| s.bg(theme::selected()))
+                            .on_click(cx.listener(move |this, _, w, cx| this.run_tab_menu_action(action.clone(), w, cx)))
+                            .child(div().flex_1().min_w_0().truncate().child(item.label.clone())),
+                    );
+                }
+            }
+        }
+        Some(
+            div()
+                .absolute()
+                .size_full()
+                .occlude()
+                .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
+                    this.tab_menu = None;
+                    cx.notify();
+                }))
+                .on_mouse_down(MouseButton::Right, cx.listener(|this, _, _, cx| {
+                    this.tab_menu = None;
+                    cx.notify();
+                }))
+                .child(list),
+        )
     }
 }
 
@@ -561,6 +764,9 @@ impl Render for Workspace {
                     .when(!is_active, |d| d.text_color(theme::dim()).hover(|s| s.bg(theme::hover())))
                     .on_click(cx.listener(move |this, _, w, cx| this.activate(i, w, cx)))
                     .on_mouse_down(MouseButton::Middle, cx.listener(move |this, _, w, cx| this.close(i, w, cx)))
+                    .on_mouse_down(MouseButton::Right, cx.listener(move |this, e: &MouseDownEvent, w, cx| {
+                        this.open_tab_menu(i, e.position, w, cx);
+                    }))
                     .when_some(host, |d, h| {
                         d.child(
                             div()
@@ -672,12 +878,14 @@ impl Render for Workspace {
                 this.activate(n, w, cx)
             }))
             .size_full()
+            .relative()
             .flex()
             .flex_col()
             .bg(theme::bg())
             .child(bar)
             .children(self.update_banner(cx))
             .child(div().flex_1().min_h_0().child(view))
+            .children(self.tab_menu_overlay(window.viewport_size(), cx))
     }
 }
 
