@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-14
+
 ### Added
 - **Find on screen** (`Ctrl/⌘ + F`, `Edit > Find…`, or the **Find** toolbar button): search and highlight any text currently displayed across the commit graph, diff viewer, conflict resolver, commit details, changed files and sidebar. Toggle case sensitivity (`Aa`), see the match count and area badge, and jump between matches with `Enter` / `Shift + Enter` or `Ctrl/⌘ + G` / `Ctrl/⌘ + Shift + G` (`F3` / `Shift + F3`).
 
@@ -66,7 +68,8 @@ First public release.
 - Native menus, an Input Method Editor (IME) friendly text field, and a dark theme.
 - Prebuilt packages for macOS (universal), Linux (x86_64, arm64) and Windows (x86_64, arm64).
 
-[Unreleased]: https://github.com/Vincent-Shih/braid/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/Vincent-Shih/braid/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/Vincent-Shih/braid/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/Vincent-Shih/braid/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/Vincent-Shih/braid/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/Vincent-Shih/braid/compare/v0.1.0...v0.1.1
