@@ -22,6 +22,7 @@
 - **看得懂的提交圖**：彩色分線、流暢的合併曲線，以及玻璃質感的徽章，標示本機分支、遠端、標籤與 `HEAD`。主幹固定在第一條線，合併提交會變淡，分支與它的遠端副本合併成同一個徽章。
 - **日常 Git 一鍵完成**：fetch、pull、push、checkout（包含遠端分支與單一提交）、建立與刪除分支和標籤、merge、rebase、cherry-pick、revert、reset、stash、stage、unstage、discard，以及可多行說明與 amend 的 commit。
 - **在程式內解決合併衝突**：*我方*與*對方*並排顯示。可選用任一邊、兩邊都要、兩邊反序，或手動編輯結果，一鍵加入暫存，再對 merge、rebase、cherry-pick 或 revert 按*繼續*或*中止*。
+- **直接綁定 GitHub 與 GitLab 帳號**：可同時綁定 GitHub、`gitlab.com` 與多個自架 GitLab 伺服器，在同一個可搜尋清單中瀏覽所有儲存庫，並一次勾選多個同時 clone。支援透過瀏覽器登入（GitHub 可選擇只授權公開儲存庫），自架 GitLab 則可使用個人存取權杖（Personal Access Token）。權杖存放在系統鑰匙圈、絕不寫入 `.git/config`，之後每次 fetch、pull 與 push 都會自動使用對應的帳號。
 - **SSH 遠端**：從 `~/.ssh/config` 挑選主機、輸入即時過濾、伺服器要求時輸入密碼，接著瀏覽遠端資料夾，像本機一樣開啟儲存庫。
 - **用網址 Clone**：貼上 HTTPS 或 SSH 網址、選擇資料夾，儲存庫就會在新分頁開啟。電腦沒有 Git 時，Braid 會告訴你怎麼安裝。
 - **更新由你決定**：有新版時 Braid 會提醒你（不強制）。隨時可從 *Braid > Check for Updates…* 手動檢查；經你同意後才會下載、核對校驗碼與簽章，並在你同意時重新啟動。用 Homebrew 或 Linux 套件安裝的，會顯示對應的更新指令。若要關閉啟動時的自動檢查，在 Braid 的設定資料夾（`~/.config/braid`，Windows 是 `%APPDATA%\braid`）建立一個空檔案 `no_update_check`。
@@ -124,9 +125,18 @@ Braid 透過 Vulkan 用 GPU 繪圖，可在 X11 或 Wayland 上執行，所以�
 
 ## 快速上手
 
-1. 啟動 Braid，按 **Open**（或按 `Ctrl/⌘ + O`）選擇儲存庫資料夾，或按 **Clone…**（`Ctrl/⌘ + Shift + O`），輸入 HTTPS 或 SSH 網址並選擇存放的資料夾。也可以在命令列一次開多個，每個資料夾一個分頁：`braid ~/code/app ~/code/lib`。
+1. 啟動 Braid，按 **Open**（或按 `Ctrl/⌘ + O`）選擇儲存庫資料夾、按 **Clone…**（`Ctrl/⌘ + Shift + O`）輸入 HTTPS 或 SSH 網址，或從選單選擇 **File > Clone from My Account…** 直接從已綁定的 GitHub 與 GitLab 帳號挑選儲存庫。也可以在命令列一次開多個，每個資料夾一個分頁：`braid ~/code/app ~/code/lib`。
 2. 點一個提交可查看詳細資料與變更的檔案，點檔案可看差異。對分支、標籤、stash 或提交按右鍵有更多操作；對分支連點兩下可 checkout。
 3. 用圖最上方的 **WIP** 列來 stage 變更、寫訊息並 commit，`Ctrl/⌘ + Enter` 送出提交。
+
+### 綁定 GitHub 與 GitLab 帳號
+
+從選單開啟 **File > Clone from My Account…**（或在 **Clone…** 對話框中按 **Choose from my accounts…**）。
+
+1. **綁定帳號**：透過瀏覽器輸入一次性驗證碼登入 **GitHub**（可選公開與私人，或僅限公開儲存庫）或 **GitLab**（`gitlab.com`）；自架 GitLab 伺服器則可輸入主機網址並使用個人存取權杖（需具備 `read_api`、`read_repository`、`write_repository` 權限）。可同時綁定多個帳號與伺服器。
+2. **搜尋並批次 Clone**：所有帳號底下有權限的儲存庫都會彙整在同一份清單中。直接輸入即可即時過濾，按 `Enter` 勾選一個或多個儲存庫，再按 `Ctrl/⌘ + Enter` 一次 clone 到指定資料夾，完成後各自開啟分頁。在清單中輸入 `sign out` 即可登出並解除綁定。
+
+權杖保存在系統鑰匙圈中（macOS 鑰匙圈、Windows 認證管理員，或 Linux Secret Service／`libsecret-tools`），絕不寫入 `.git/config`，且只會傳送到該帳號所屬的伺服器。日後 fetch、pull 與 push 都會自動使用當初 clone 該儲存庫的帳號。
 
 ### 透過 SSH 開啟遠端儲存庫
 
@@ -151,13 +161,13 @@ Braid 第一次連線時會信任該主機（`StrictHostKeyChecking=accept-new`�
 | `Mod + R` | 重新整理 |
 | `Mod + B` | 顯示或隱藏左側面板 |
 | `Mod + Shift + B` | 顯示或隱藏右側詳細資料面板 |
-| `Mod + Enter` | 提交（在 SSH 瀏覽器中則是開啟目前資料夾） |
+| `Mod + Enter` | 提交（在 SSH 瀏覽器中開啟目前資料夾，或在帳號清單中 clone 已勾選的儲存庫） |
 | `Enter` / `Esc` | 確認 / 關閉對話框 |
 | `Mod + Q` | 結束 |
 
 ### 資料存放位置
 
-設定放在 `~/.config/braid/`（Windows 是 `%APPDATA%\braid`），內容是要還原的分頁與最近開啟的遠端儲存庫。刪除這個資料夾即可重置。Braid 不會儲存密碼。
+設定放在 `~/.config/braid/`（Windows 是 `%APPDATA%\braid`），內容是要還原的分頁、最近開啟的遠端儲存庫與已綁定的帳號清單。刪除這個資料夾即可重置。Braid 不會儲存 SSH 密碼；GitHub 與 GitLab 權杖存放在系統鑰匙圈中，不會寫入 `.git/config`。
 
 ## 從原始碼編譯
 

@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Braid — 快速的原生 Git 圖形介面</title>
-<meta name="description" content="Braid 是快速的原生 Git 圖形介面：彩色提交圖、內建合併衝突解決、分頁與 SSH 遠端。以 Rust 與 GPUI 打造。">
+<meta name="description" content="Braid 是快速的原生 Git 圖形介面：彩色提交圖、直接綁定 GitHub 與 GitLab 帳號、內建合併衝突解決、分頁與 SSH 遠端。以 Rust 與 GPUI 打造。">
 <link rel="icon" href="../favicon.ico">
 <style>
   :root {
@@ -45,8 +45,11 @@
   .sub { color: var(--dim); margin: 0 0 26px; }
   .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(270px, 1fr)); gap: 14px; }
   .card { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 18px 20px; }
+  .card.wide { grid-column: 1 / -1; }
   .card h3 { margin: 0 0 6px; font-size: 16px; }
   .card p { margin: 0; color: var(--dim); font-size: 14.5px; }
+  .pills { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
+  .pills span { padding: 3px 10px; border: 1px solid var(--border); border-radius: 999px; font-size: 12.5px; color: var(--dim); background: var(--panel2); }
   table { width: 100%; border-collapse: collapse; background: var(--panel); border: 1px solid var(--border);
     border-radius: 12px; overflow: hidden; font-size: 15px; }
   th, td { text-align: left; padding: 12px 16px; border-bottom: 1px solid var(--border); vertical-align: top; }
@@ -83,7 +86,7 @@
   <header class="hero">
     <img class="logo" src="../img/icon.png" alt="Braid logo">
     <h1>你的歷史，<span>編織得漂漂亮亮。</span></h1>
-    <p class="tag">快速的原生 Git 圖形介面：彩色提交圖、內建合併衝突解決、分頁與 SSH 遠端。以 Rust 與 GPUI 打造。</p>
+    <p class="tag">快速的原生 Git 圖形介面：彩色提交圖、直接綁定 GitHub 與 GitLab 帳號、內建合併衝突解決、分頁與 SSH 遠端。以 Rust 與 GPUI 打造。</p>
     <div class="cta">
       <a class="btn primary" id="primary" href="https://github.com/Vincent-Shih/braid/releases/latest">下載</a>
       <a class="btn" href="#install">安裝說明</a>
@@ -96,6 +99,17 @@
     <h2>為什麼選 Braid</h2>
     <p class="sub">每天用 Git 做的事，一個視窗全搞定。</p>
     <div class="grid">
+      <div class="card wide">
+        <h3>直接綁定 GitHub 與 GitLab 帳號</h3>
+        <p>可同時綁定 GitHub、<code>gitlab.com</code> 與多個自架 GitLab 伺服器——透過瀏覽器驗證碼快速登入（GitHub 可選僅授權公開儲存庫），自架伺服器則支援個人存取權杖（PAT）。所有儲存庫彙整在同一份可搜尋清單中，勾選多個即可一次批次 clone，後續 fetch、pull 與 push 會自動使用對應帳號。權杖保存在系統鑰匙圈，絕不寫入 <code>.git/config</code>。</p>
+        <div class="pills">
+          <span>GitHub 瀏覽器登入</span>
+          <span>GitLab.com</span>
+          <span>自架 GitLab（PAT）</span>
+          <span>多帳號與批次 Clone</span>
+          <span>系統鑰匙圈保存</span>
+        </div>
+      </div>
       <div class="card"><h3>看得懂的提交圖</h3><p>彩色分線、流暢的合併曲線，以及玻璃質感的分支、遠端與標籤徽章。主幹固定不動，支線在真正合併的地方才接回來。</p></div>
       <div class="card"><h3>在程式內解決衝突</h3><p>我方與對方並排顯示。可選用任一邊、兩邊都要，或手動編輯，一鍵加入暫存後繼續合併或 rebase。</p></div>
       <div class="card"><h3>好用的 SSH 遠端</h3><p>從 SSH 設定挑選主機、輸入即時過濾、需要時輸入密碼並瀏覽遠端資料夾，之後就像本機一樣操作該儲存庫。</p></div>

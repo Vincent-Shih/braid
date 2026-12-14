@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Braid — a fast, native Git client</title>
-<meta name="description" content="Braid is a fast, native Git client with a colour-coded commit graph, in-app merge conflict resolution, tabs and SSH remotes. Built with Rust and GPUI.">
+<meta name="description" content="Braid is a fast, native Git client with a colour-coded commit graph, linked GitHub and GitLab accounts, in-app merge conflict resolution, tabs and SSH remotes. Built with Rust and GPUI.">
 <link rel="icon" href="favicon.ico">
 <style>
   :root {
@@ -45,8 +45,11 @@
   .sub { color: var(--dim); margin: 0 0 26px; }
   .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(270px, 1fr)); gap: 14px; }
   .card { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 18px 20px; }
+  .card.wide { grid-column: 1 / -1; }
   .card h3 { margin: 0 0 6px; font-size: 16px; }
   .card p { margin: 0; color: var(--dim); font-size: 14.5px; }
+  .pills { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
+  .pills span { padding: 3px 10px; border: 1px solid var(--border); border-radius: 999px; font-size: 12.5px; color: var(--dim); background: var(--panel2); }
   table { width: 100%; border-collapse: collapse; background: var(--panel); border: 1px solid var(--border);
     border-radius: 12px; overflow: hidden; font-size: 15px; }
   th, td { text-align: left; padding: 12px 16px; border-bottom: 1px solid var(--border); vertical-align: top; }
@@ -83,8 +86,8 @@
   <header class="hero">
     <img class="logo" src="img/icon.png" alt="Braid logo">
     <h1>Your history, <span>beautifully braided.</span></h1>
-    <p class="tag">A fast, native Git client with a colour-coded commit graph, in-app merge conflict resolution,
-      tabs and SSH remotes. Built with Rust and GPUI.</p>
+    <p class="tag">A fast, native Git client with a colour-coded commit graph, linked GitHub &amp; GitLab accounts,
+      in-app merge conflict resolution, tabs and SSH remotes. Built with Rust and GPUI.</p>
     <div class="cta">
       <a class="btn primary" id="primary" href="https://github.com/Vincent-Shih/braid/releases/latest">Download</a>
       <a class="btn" href="#install">Install guide</a>
@@ -97,6 +100,17 @@
     <h2>Why Braid</h2>
     <p class="sub">Everything you do in Git every day, without leaving a single window.</p>
     <div class="grid">
+      <div class="card wide">
+        <h3>Direct GitHub &amp; GitLab accounts</h3>
+        <p>Link GitHub, <code>gitlab.com</code> and self-hosted GitLab servers at the same time — sign in through your browser (with a public-only option on GitHub) or add a self-hosted server with a personal access token. Search every repository in one list, tick several to clone them together, and let Braid fetch and push each repo with the account it came from. Tokens stay in your system keychain and are never written to <code>.git/config</code>.</p>
+        <div class="pills">
+          <span>GitHub browser sign-in</span>
+          <span>GitLab.com</span>
+          <span>Self-hosted GitLab (PAT)</span>
+          <span>Multi-account &amp; batch clone</span>
+          <span>System keychain</span>
+        </div>
+      </div>
       <div class="card"><h3>A graph you can read</h3><p>Colour-coded lanes, smooth merge curves and glass-style branch, remote and tag badges. Trunk stays put; side branches join where they really do.</p></div>
       <div class="card"><h3>Resolve conflicts in the app</h3><p>Ours and theirs side by side. Accept either side, both, or hand-edit, then stage with one click and continue the merge or rebase.</p></div>
       <div class="card"><h3>SSH remotes, done right</h3><p>Pick a host from your SSH config, type to filter, enter a password if needed and browse remote folders — then work on the repository as if it were local.</p></div>

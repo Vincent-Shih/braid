@@ -22,6 +22,7 @@
 - **A graph you can read**: colour-coded lanes, smooth merge curves, and glass-style badges for local branches, remotes, tags and `HEAD`. The trunk stays in the first lane, merge commits are dimmed, and a branch and its remote copy share one badge.
 - **Everyday Git, one click away**: fetch, pull, push, checkout (also of remote branches and single commits), create and delete branches and tags, merge, rebase, cherry-pick, revert, reset, stash, stage, unstage, discard and commit with a multi-line description or amend.
 - **Resolve merge conflicts in the app**: *ours* and *theirs* side by side. Accept either side, both, both reversed, or edit the result by hand, then stage with one click and *Continue* or *Abort* the merge, rebase, cherry-pick or revert.
+- **GitHub & GitLab accounts**: link your GitHub, `gitlab.com` and self-hosted GitLab accounts (several at the same time), search all your repositories in one merged list, and tick multiple repositories to clone them together. Sign in through the browser (with a public-only option on GitHub) or with a personal access token for self-hosted GitLab. Tokens stay in your system keychain, are never written to `.git/config`, and each repository fetches and pushes with the account it came from.
 - **SSH remotes**: choose a host from your `~/.ssh/config`, type to filter, enter a password if the server asks for one, then browse the remote folders and open a repository as if it were local.
 - **Clone from a URL**: paste an HTTPS or SSH address, choose the folder, and the repository opens in a new tab. If Git is missing, Braid tells you how to install it.
 - **Updates on your terms**: Braid tells you when a new version exists (never forced). Choose *Braid > Check for Updates…* to check any time; it downloads, verifies the checksum and signature, and restarts only when you agree. Homebrew and Linux package installs are shown the right command instead. To stop the start-up check, create an empty file named `no_update_check` in Braid's config folder (`~/.config/braid`, or `%APPDATA%\braid` on Windows).
@@ -124,9 +125,18 @@ Braid draws with the GPU through Vulkan, on X11 or Wayland, so you need a Vulkan
 
 ## Quick start
 
-1. Start Braid and click **Open** (or press `Ctrl/⌘ + O`) to choose a repository folder, or click **Clone…** (`Ctrl/⌘ + Shift + O`) to clone from an HTTPS or SSH address into a folder of your choice. You can also pass folders on the command line, one tab each: `braid ~/code/app ~/code/lib`.
+1. Start Braid and click **Open** (or press `Ctrl/⌘ + O`) to choose a repository folder, click **Clone…** (`Ctrl/⌘ + Shift + O`) to clone from an HTTPS or SSH address, or choose **File > Clone from My Account…** to pick from your linked GitHub and GitLab accounts. You can also pass folders on the command line, one tab each: `braid ~/code/app ~/code/lib`.
 2. Click a commit to see its details and changed files, and a file to see its diff. Right-click a branch, tag, stash or commit for more actions; double-click a branch to check it out.
 3. Use the **WIP** row at the top of the graph to stage changes, write a message and commit. `Ctrl/⌘ + Enter` commits.
+
+### GitHub and GitLab accounts
+
+Choose **File > Clone from My Account…** (or click **Choose from my accounts…** inside the **Clone…** dialog).
+
+1. **Link an account.** Sign in to **GitHub** (public and private repositories, or public only) or **GitLab** (`gitlab.com`) in your browser with a one-time code, or add a self-hosted GitLab server with a personal access token (`read_api`, `read_repository` and `write_repository`). You can link multiple accounts and servers at the same time.
+2. **Search and batch-clone.** All repositories you own or belong to appear in one searchable list. Type to filter, press `Enter` to tick one or more repositories, and press `Ctrl/⌘ + Enter` to clone them into a folder of your choice — each opens in its own tab. Type `sign out` in the list to unlink an account.
+
+Tokens are kept in your system keychain (macOS Keychain, Windows Credential Manager, or Linux Secret Service via `libsecret-tools`), never written to `.git/config`, and only ever sent to their own server. Later fetches, pulls and pushes automatically use the account each repository was cloned with.
 
 ### Remote repositories over SSH
 
@@ -151,13 +161,13 @@ Braid trusts a host the first time you connect (`StrictHostKeyChecking=accept-ne
 | `Mod + R` | Refresh |
 | `Mod + B` | Show or hide the left panel |
 | `Mod + Shift + B` | Show or hide the details panel on the right |
-| `Mod + Enter` | Commit (or open the current folder in the SSH browser) |
+| `Mod + Enter` | Commit (or open the current folder in the SSH browser / clone selected repositories) |
 | `Enter` / `Esc` | Confirm / close a dialog |
 | `Mod + Q` | Quit |
 
 ### Where Braid keeps its data
 
-Settings live in `~/.config/braid/` (on Windows `%APPDATA%\braid`): the tabs to restore and the recent remote repositories. Delete the folder to reset. Braid never stores passwords.
+Settings live in `~/.config/braid/` (on Windows `%APPDATA%\braid`): the tabs to restore, recent remote repositories, and the list of linked accounts. Delete the folder to reset. Braid never stores SSH passwords; GitHub and GitLab tokens are stored in your system keychain and never written to `.git/config`.
 
 ## Building from source
 
