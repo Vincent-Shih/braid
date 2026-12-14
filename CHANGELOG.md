@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-14
+
 ### Added
 - **Multiple windows** (`Ctrl/⌘ + N`, **File > New Window**, or the **New Window** button on the right end of the tab bar): open fresh, independent windows to keep work and side projects separated, close a window with `Ctrl/⌘ + Shift + W` (**File > Close Window**), and restore all open windows and their tabs automatically on the next start.
 
@@ -80,7 +82,8 @@ First public release.
 - Native menus, an Input Method Editor (IME) friendly text field, and a dark theme.
 - Prebuilt packages for macOS (universal), Linux (x86_64, arm64) and Windows (x86_64, arm64).
 
-[Unreleased]: https://github.com/Vincent-Shih/braid/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/Vincent-Shih/braid/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/Vincent-Shih/braid/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/Vincent-Shih/braid/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/Vincent-Shih/braid/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/Vincent-Shih/braid/compare/v0.2.0...v0.3.0
