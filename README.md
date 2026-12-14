@@ -170,7 +170,7 @@ Braid trusts a host the first time you connect (`StrictHostKeyChecking=accept-ne
 
 ### Where Braid keeps its data
 
-Settings live in `~/.config/braid/` (on Windows `%APPDATA%\braid`): the tabs to restore, recent remote repositories, and the list of linked accounts. Delete the folder to reset. Braid never stores SSH passwords; GitHub and GitLab tokens are stored in your system keychain and never written to `.git/config`.
+Settings live in `~/.config/braid/` (on Windows `%APPDATA%\braid`): the tabs to restore, recent remote repositories, graph ordering preference, and the list of linked accounts. Delete the folder to reset. Braid never stores SSH passwords; GitHub and GitLab tokens are stored in your system keychain and never written to `.git/config`.
 
 ## Building from source
 

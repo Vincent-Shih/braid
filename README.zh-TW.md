@@ -170,7 +170,7 @@ Braid 第一次連線時會信任該主機（`StrictHostKeyChecking=accept-new`�
 
 ### 資料存放位置
 
-設定放在 `~/.config/braid/`（Windows 是 `%APPDATA%\braid`），內容是要還原的分頁、最近開啟的遠端儲存庫與已綁定的帳號清單。刪除這個資料夾即可重置。Braid 不會儲存 SSH 密碼；GitHub 與 GitLab 權杖存放在系統鑰匙圈中，不會寫入 `.git/config`。
+設定放在 `~/.config/braid/`（Windows 是 `%APPDATA%\braid`），內容是要還原的分頁、最近開啟的遠端儲存庫、提交圖排序偏好與已綁定的帳號清單。刪除這個資料夾即可重置。Braid 不會儲存 SSH 密碼；GitHub 與 GitLab 權杖存放在系統鑰匙圈中，不會寫入 `.git/config`。
 
 ## 從原始碼編譯
 
