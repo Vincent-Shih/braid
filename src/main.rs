@@ -31,7 +31,7 @@ mod scrollbar;
 mod ui;
 mod workspace;
 
-use gpui::{App, Bounds, KeyBinding, Menu, MenuItem, WindowBounds, WindowOptions, prelude::*, px, size};
+use gpui::{App, KeyBinding, Menu, MenuItem};
 use gpui_platform::application;
 
 fn main() {
@@ -45,19 +45,17 @@ fn main() {
         input::bind_keys(cx);
         app::init_actions(cx);
         cx.bind_keys([
+            KeyBinding::new(modk!("n"), workspace::NewWindow, None),
+            KeyBinding::new(modk!("shift-w"), workspace::CloseWindow, None),
             KeyBinding::new(modk!("t"), workspace::NewTab, None),
             KeyBinding::new(modk!("w"), workspace::CloseTab, None),
             KeyBinding::new("ctrl-tab", workspace::NextTab, None),
             KeyBinding::new("ctrl-shift-tab", workspace::PrevTab, None),
         ]);
+        cx.on_action(|_: &workspace::NewWindow, cx| workspace::open_window(cx, Vec::new(), 0, false));
 
-        // Closing the last window quits, so clicking the app icon again always starts a fresh one.
-        cx.on_window_closed(|cx, _| {
-            if cx.windows().is_empty() {
-                cx.quit();
-            }
-        })
-        .detach();
+        // Closing the last window quits (keeping its session); closing one of several updates the session.
+        cx.on_window_closed(|cx, _| workspace::on_window_closed(cx)).detach();
 
         cx.set_menus(vec![
             Menu {
@@ -72,11 +70,13 @@ fn main() {
             Menu {
                 name: "File".into(),
                 items: vec![
+                    MenuItem::action("New Window", workspace::NewWindow),
                     MenuItem::action("Open Repository…", app::OpenRepo),
                     MenuItem::action("Clone Repository…", app::CloneRepo),
                     MenuItem::action("Clone from My Account…", app::BrowseRepos),
                     MenuItem::action("New Tab", workspace::NewTab),
                     MenuItem::action("Close Tab", workspace::CloseTab),
+                    MenuItem::action("Close Window", workspace::CloseWindow),
                     MenuItem::separator(),
                     MenuItem::action("Refresh", app::Refresh),
                     MenuItem::action("Toggle Sidebar", app::ToggleSidebar),
@@ -96,17 +96,17 @@ fn main() {
             },
         ]);
 
-        let bounds = Bounds::centered(None, size(px(1440.), px(860.)), cx);
-        let initial = if args.is_empty() { workspace::load_session() } else { args.clone() };
-        cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                app_id: Some("braid".into()),
-                ..Default::default()
-            },
-            move |window, cx| cx.new(|cx| workspace::Workspace::new(window, cx, initial)),
-        )
-        .detach_and_log_err(cx);
-        cx.activate(true);
+        if !args.is_empty() {
+            workspace::open_window(cx, args.clone(), 0, true);
+        } else {
+            let saved = workspace::load_sessions();
+            if saved.is_empty() {
+                workspace::open_window(cx, Vec::new(), 0, true);
+            } else {
+                for (i, w) in saved.into_iter().enumerate() {
+                    workspace::open_window(cx, w.tabs, w.active, i == 0);
+                }
+            }
+        }
     });
 }

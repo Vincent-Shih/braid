@@ -6,6 +6,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+- **Multiple windows** (`Ctrl/⌘ + N`, **File > New Window**, or the **New Window** button on the right end of the tab bar): open fresh, independent windows to keep work and side projects separated, close a window with `Ctrl/⌘ + Shift + W` (**File > Close Window**), and restore all open windows and their tabs automatically on the next start.
+
 ## [0.5.0] - 2026-12-14
 
 ### Added

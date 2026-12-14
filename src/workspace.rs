@@ -12,7 +12,20 @@ use crate::theme;
 use crate::ui::{button, primary_button};
 use crate::updater;
 
-actions!(workspace, [NewTab, CloseTab, NextTab, PrevTab, CheckForUpdates]);
+actions!(workspace, [NewWindow, CloseWindow, NewTab, CloseTab, NextTab, PrevTab, CheckForUpdates]);
+
+/// Saved tabs and active tab index for one window.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SavedWindow {
+    pub active: usize,
+    pub tabs: Vec<Loc>,
+}
+
+/// Live registry of every open window's saved state so saving the session never clobbers other windows.
+#[derive(Default)]
+struct OpenWorkspaces(Vec<(WindowId, SavedWindow)>);
+
+impl Global for OpenWorkspaces {}
 
 /// What the strip under the tabs is showing about updates.
 enum UpdateState {
@@ -81,20 +94,119 @@ fn session_file() -> Option<PathBuf> {
     crate::remote::config_dir().map(|d| d.join("session"))
 }
 
-/// Repositories that were open when the app last ran (first line is the active tab index).
-pub fn load_session() -> Vec<Loc> {
+fn serialize_sessions(windows: &[SavedWindow]) -> String {
+    let items: Vec<serde_json::Value> = windows
+        .iter()
+        .filter(|w| !w.tabs.is_empty())
+        .map(|w| {
+            serde_json::json!({
+                "active": w.active,
+                "tabs": w.tabs.iter().map(|l| l.display()).collect::<Vec<_>>(),
+            })
+        })
+        .collect();
+    serde_json::json!({ "windows": items }).to_string() + "\n"
+}
+
+fn parse_sessions(text: &str) -> Vec<SavedWindow> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    if trimmed.starts_with('{') {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(trimmed) {
+            if let Some(arr) = v["windows"].as_array() {
+                return arr
+                    .iter()
+                    .filter_map(|w| {
+                        let active = w["active"].as_u64().unwrap_or(0) as usize;
+                        let tabs: Vec<Loc> = w["tabs"]
+                            .as_array()?
+                            .iter()
+                            .filter_map(|s| s.as_str())
+                            .map(Loc::parse)
+                            .collect();
+                        (!tabs.is_empty()).then_some(SavedWindow { active, tabs })
+                    })
+                    .collect();
+            }
+        }
+    }
+    // Backwards-compatible legacy single-window format: line 0 = active index, lines 1.. = repo paths.
+    let mut lines = trimmed.lines();
+    let active = lines.next().and_then(|l| l.trim().parse::<usize>().ok()).unwrap_or(0);
+    let tabs: Vec<Loc> = lines.filter(|l| !l.trim().is_empty()).map(Loc::parse).collect();
+    if tabs.is_empty() { Vec::new() } else { vec![SavedWindow { active, tabs }] }
+}
+
+/// Repositories that were open when the app last ran, grouped by window.
+pub fn load_sessions() -> Vec<SavedWindow> {
     let Some(text) = session_file().and_then(|f| std::fs::read_to_string(f).ok()) else {
         return Vec::new();
     };
-    text.lines()
-        .skip(1)
-        .map(Loc::parse)
-        .filter(|l| l.is_remote() || l.path.exists())
+    parse_sessions(&text)
+        .into_iter()
+        .filter_map(|mut w| {
+            w.tabs.retain(|l| l.is_remote() || l.path.exists());
+            if w.tabs.is_empty() {
+                None
+            } else {
+                w.active = w.active.min(w.tabs.len() - 1);
+                Some(w)
+            }
+        })
         .collect()
 }
 
+fn write_sessions(windows: &[SavedWindow]) {
+    let Some(f) = session_file() else { return };
+    if let Some(dir) = f.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let _ = std::fs::write(f, serialize_sessions(windows));
+}
+
+/// Drop closed windows from the session registry and persist the remaining ones.
+/// When the last window closes, the session file is kept intact so the next launch restores it.
+pub fn on_window_closed(cx: &mut App) {
+    let alive: Vec<WindowId> = cx.windows().into_iter().map(|w| w.window_id()).collect();
+    if alive.is_empty() {
+        cx.quit();
+        return;
+    }
+    if cx.has_global::<OpenWorkspaces>() {
+        let windows: Vec<SavedWindow> = {
+            let reg = cx.global_mut::<OpenWorkspaces>();
+            reg.0.retain(|(id, _)| alive.contains(id));
+            reg.0.iter().map(|(_, s)| s.clone()).collect()
+        };
+        write_sessions(&windows);
+    }
+}
+
+/// Open a new Braid window. Empty `initial` opens a fresh blank window.
+pub fn open_window(cx: &mut App, initial: Vec<Loc>, active_tab: usize, check_updates: bool) {
+    let existing = cx.windows().len();
+    let mut bounds = Bounds::centered(None, size(px(1440.), px(860.)), cx);
+    if existing > 0 {
+        let offset = px(((existing % 6) as f32) * 28.0);
+        bounds.origin.x += offset;
+        bounds.origin.y += offset;
+    }
+    cx.open_window(
+        WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            app_id: Some("braid".into()),
+            ..Default::default()
+        },
+        move |window, cx| cx.new(|cx| Workspace::new(window, cx, initial, active_tab, check_updates)),
+    )
+    .detach_and_log_err(cx);
+    cx.activate(true);
+}
+
 impl Workspace {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>, initial: Vec<Loc>) -> Self {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>, initial: Vec<Loc>, active_tab: usize, check_updates: bool) -> Self {
         let mut w = Self { tabs: Vec::new(), active: 0, last_title: String::new(), update: UpdateState::Idle, prepared: None };
         if initial.is_empty() {
             w.add_tab(None, window, cx);
@@ -102,9 +214,10 @@ impl Workspace {
             for loc in initial {
                 w.add_tab(Some(loc), window, cx);
             }
-            w.activate(0, window, cx);
+            let ix = active_tab.min(w.tabs.len().saturating_sub(1));
+            w.activate(ix, window, cx);
         }
-        if updater::auto_check_enabled() {
+        if check_updates && updater::auto_check_enabled() {
             w.check_updates(false, window, cx);
         }
         w
@@ -297,7 +410,7 @@ impl Workspace {
         if let Some(v) = from {
             if v.read(cx).is_blank() {
                 v.update(cx, |v, cx| v.open(loc, window, cx));
-                self.save_session(cx);
+                self.save_session(window, cx);
                 return;
             }
         }
@@ -316,12 +429,17 @@ impl Workspace {
         view.update(cx, |v, cx| v.set_active(true, window, cx));
         let handle = view.read(cx).focus.clone();
         window.focus(&handle, cx);
-        self.save_session(cx);
+        self.save_session(window, cx);
         cx.notify();
     }
 
     fn close(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         if ix >= self.tabs.len() {
+            return;
+        }
+        // Pressing Cmd/Ctrl+W on a lone blank tab in a secondary window closes that window.
+        if self.tabs.len() == 1 && self.tabs[0].view.read(cx).is_blank() && cx.windows().len() > 1 {
+            window.remove_window();
             return;
         }
         self.tabs.remove(ix);
@@ -341,7 +459,7 @@ impl Workspace {
 
     /// Move the tab at `from` so that it ends up at index `to` (`to` may be one past the last
     /// tab, meaning "to the end"). The active tab stays the same repository.
-    fn move_tab(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
+    fn move_tab(&mut self, from: usize, to: usize, window: &Window, cx: &mut Context<Self>) {
         if from >= self.tabs.len() || from == to {
             return;
         }
@@ -350,24 +468,39 @@ impl Workspace {
         let mut old: Vec<Option<Tab>> = std::mem::take(&mut self.tabs).into_iter().map(Some).collect();
         self.tabs = order.into_iter().filter_map(|i| old[i].take()).collect();
         self.active = active;
-        self.save_session(cx);
+        self.save_session(window, cx);
         cx.notify();
     }
 
-    fn save_session(&self, cx: &App) {
-        let Some(f) = session_file() else { return };
-        let locs: Vec<String> = self
-            .tabs
-            .iter()
-            .filter_map(|t| {
-                let v = t.view.read(cx);
-                (!v.is_blank()).then(|| v.loc()).flatten().map(|l| l.display())
-            })
-            .collect();
-        if let Some(dir) = f.parent() {
-            let _ = std::fs::create_dir_all(dir);
+    fn save_session(&self, window: &Window, cx: &mut Context<Self>) {
+        let mut tabs = Vec::new();
+        let mut active = 0usize;
+        for (i, t) in self.tabs.iter().enumerate() {
+            let v = t.view.read(cx);
+            if !v.is_blank() {
+                if let Some(loc) = v.loc() {
+                    if i == self.active {
+                        active = tabs.len();
+                    }
+                    tabs.push(loc);
+                }
+            }
         }
-        let _ = std::fs::write(f, format!("{}\n{}", self.active, locs.join("\n")));
+        let wid = window.window_handle().window_id();
+        let saved = SavedWindow { active, tabs };
+        if !cx.has_global::<OpenWorkspaces>() {
+            cx.set_global(OpenWorkspaces::default());
+        }
+        let windows: Vec<SavedWindow> = {
+            let reg = cx.global_mut::<OpenWorkspaces>();
+            if let Some(entry) = reg.0.iter_mut().find(|(id, _)| *id == wid) {
+                entry.1 = saved;
+            } else {
+                reg.0.push((wid, saved));
+            }
+            reg.0.iter().map(|(_, s)| s.clone()).collect()
+        };
+        write_sessions(&windows);
     }
 }
 
@@ -408,9 +541,9 @@ impl Render for Workspace {
                     .id(("tab", i))
                     .on_drag(ghost, |d, _offset, _w, cx| cx.new(|_| d.clone()))
                     .drag_over::<DraggedTab>(|s, _, _, _| s.bg(theme::hover()).border_l_2().border_color(theme::accent()))
-                    .on_drop(cx.listener(move |this, d: &DraggedTab, _w, cx| {
+                    .on_drop(cx.listener(move |this, d: &DraggedTab, w, cx| {
                         cx.stop_propagation();
-                        this.move_tab(d.from, i, cx)
+                        this.move_tab(d.from, i, w, cx)
                     }))
                     .flex()
                     .items_center()
@@ -485,14 +618,45 @@ impl Render for Workspace {
                 .flex_1()
                 .h_full()
                 .drag_over::<DraggedTab>(|s, _, _, _| s.border_b_2().border_color(theme::accent()))
-                .on_drop(cx.listener(|this, d: &DraggedTab, _w, cx| {
+                .on_drop(cx.listener(|this, d: &DraggedTab, w, cx| {
                     let end = this.tabs.len();
-                    this.move_tab(d.from, end, cx)
+                    this.move_tab(d.from, end, w, cx)
                 })),
+        );
+        // Quick button at the right end of the tab strip to open a fresh clean window.
+        let win_icon = div()
+            .flex_none()
+            .w(px(12.))
+            .h(px(11.))
+            .rounded(px(2.))
+            .border_1()
+            .border_color(theme::dim())
+            .flex()
+            .flex_col()
+            .child(div().h(px(3.)).w_full().border_b_1().border_color(theme::dim()));
+        bar = bar.child(
+            div()
+                .id("win-new")
+                .flex_none()
+                .mb(px(3.))
+                .px_2()
+                .h(px(24.))
+                .flex()
+                .items_center()
+                .gap(px(5.))
+                .rounded_md()
+                .cursor_pointer()
+                .text_size(px(11.))
+                .text_color(theme::dim())
+                .hover(|s| s.bg(theme::hover()).text_color(theme::text()))
+                .on_click(cx.listener(|_, _, _, cx| open_window(cx, Vec::new(), 0, false)))
+                .child(win_icon)
+                .child("New Window"),
         );
 
         div()
             .key_context("Workspace")
+            .on_action(cx.listener(|_, _: &CloseWindow, w, _| w.remove_window()))
             .on_action(cx.listener(|this, _: &NewTab, w, cx| this.add_tab(None, w, cx)))
             .on_action(cx.listener(|this, _: &CheckForUpdates, w, cx| this.check_updates(true, w, cx)))
             .on_action(cx.listener(|this, _: &CloseTab, w, cx| {
@@ -519,7 +683,8 @@ impl Render for Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::reordered;
+    use super::{SavedWindow, parse_sessions, reordered, serialize_sessions};
+    use crate::git::Loc;
 
     #[test]
     fn dragging_a_tab_reorders_and_active_follows_its_repository() {
@@ -535,5 +700,26 @@ mod tests {
         assert_eq!(reordered(&t, 2, 0, 3), (vec![1, 2, 3, 0], 1));
         // out-of-range source leaves everything alone.
         assert_eq!(reordered(&t, 2, 9, 0), (vec![0, 1, 2, 3], 2));
+    }
+
+    #[test]
+    fn multi_window_session_round_trips_and_parses_legacy_format() {
+        let windows = vec![
+            SavedWindow { active: 1, tabs: vec![Loc::local("/work/api"), Loc::parse("dev@box:/srv/web")] },
+            SavedWindow { active: 0, tabs: Vec::new() }, // blank window is skipped
+            SavedWindow { active: 0, tabs: vec![Loc::local("/side/braid")] },
+        ];
+        let raw = serialize_sessions(&windows);
+        let parsed = parse_sessions(&raw);
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0], windows[0]);
+        assert_eq!(parsed[1], windows[2]);
+
+        // Legacy single-window session file from <= v0.5.0
+        let legacy = "1\n/work/a\nhost:/srv/b\n";
+        let leg = parse_sessions(legacy);
+        assert_eq!(leg.len(), 1);
+        assert_eq!(leg[0].active, 1);
+        assert_eq!(leg[0].tabs, vec![Loc::local("/work/a"), Loc::parse("host:/srv/b")]);
     }
 }
