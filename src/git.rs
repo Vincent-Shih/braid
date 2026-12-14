@@ -1102,6 +1102,114 @@ pub fn git_version() -> Option<String> {
     Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
+/// Like `git_version`, but on Windows first picks up a Git installed after Braid was started:
+/// a running program keeps the PATH it was launched with, so the new `git.exe` would stay invisible
+/// until Braid is restarted.
+pub fn locate_git() -> Option<String> {
+    if let Some(v) = git_version() {
+        return Some(v);
+    }
+    #[cfg(windows)]
+    {
+        windows_path::refresh();
+        return git_version();
+    }
+    #[cfg(not(windows))]
+    None
+}
+
+/// Reading Windows' current PATH (pure helpers are kept out of `cfg(windows)` so they are tested
+/// everywhere).
+#[cfg_attr(not(windows), allow(dead_code))]
+mod windows_path {
+    /// The value of the PATH entry in the output of `reg query <key> /v Path`.
+    pub fn parse_reg_path(output: &str) -> Option<String> {
+        output.lines().find_map(|l| {
+            let l = l.trim();
+            if !l.to_lowercase().starts_with("path") {
+                return None;
+            }
+            let rest = ["REG_EXPAND_SZ", "REG_SZ"].iter().find_map(|t| l.split_once(t).map(|(_, v)| v.trim()))?;
+            (!rest.is_empty()).then(|| rest.to_string())
+        })
+    }
+
+    /// Replaces `%NAME%` with the variable's value (unknown names are left as they are).
+    pub fn expand(s: &str, lookup: &dyn Fn(&str) -> Option<String>) -> String {
+        let mut out = String::new();
+        let mut rest = s;
+        while let Some(i) = rest.find('%') {
+            out.push_str(&rest[..i]);
+            let after = &rest[i + 1..];
+            match after.find('%') {
+                Some(j) if j > 0 => match lookup(&after[..j]) {
+                    Some(v) => {
+                        out.push_str(&v);
+                        rest = &after[j + 1..];
+                    }
+                    None => {
+                        out.push('%');
+                        rest = after;
+                    }
+                },
+                _ => {
+                    out.push('%');
+                    rest = after;
+                }
+            }
+        }
+        out.push_str(rest);
+        out
+    }
+
+    /// `current` followed by every folder of `extra` that it does not already contain.
+    pub fn merge(current: &str, extra: &[String]) -> String {
+        let norm = |d: &str| d.trim().trim_end_matches('\\').to_lowercase();
+        let mut dirs: Vec<String> = current.split(';').filter(|d| !d.trim().is_empty()).map(str::to_string).collect();
+        for d in extra.iter().flat_map(|e| e.split(';')) {
+            if !d.trim().is_empty() && !dirs.iter().any(|x| norm(x) == norm(d)) {
+                dirs.push(d.trim().to_string());
+            }
+        }
+        dirs.join(";")
+    }
+
+    #[cfg(windows)]
+    pub fn refresh() {
+        use std::process::Command;
+        let env = |n: &str| std::env::var(n).ok();
+        let mut extra: Vec<String> = Vec::new();
+        for key in [r"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment", r"HKCU\Environment"] {
+            let mut cmd = Command::new("reg");
+            cmd.args(["query", key, "/v", "Path"]);
+            {
+                use std::os::windows::process::CommandExt;
+                cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+            }
+            if let Ok(out) = cmd.output() {
+                if let Some(v) = parse_reg_path(&String::from_utf8_lossy(&out.stdout)) {
+                    extra.push(expand(&v, &env));
+                }
+            }
+        }
+        // Where Git for Windows installs by default (for everyone, and for just the current user).
+        for (var, sub) in [
+            ("ProgramFiles", r"Git\cmd"),
+            ("ProgramW6432", r"Git\cmd"),
+            ("ProgramFiles(x86)", r"Git\cmd"),
+            ("LOCALAPPDATA", r"Programs\Git\cmd"),
+        ] {
+            if let Some(base) = env(var) {
+                extra.push(format!(r"{base}\{sub}"));
+            }
+        }
+        let merged = merge(&env("PATH").unwrap_or_default(), &extra);
+        // SAFETY: on Windows this is SetEnvironmentVariable, which is safe to call while other
+        // threads run; it only ever appends folders.
+        unsafe { std::env::set_var("PATH", merged) };
+    }
+}
+
 /// The folder name `git clone` would pick for a URL or path:
 /// `https://host/owner/repo.git`, `git@host:owner/repo.git`, `/srv/repo/` all give `repo`.
 pub fn repo_name_from_url(url: &str) -> String {
@@ -1160,6 +1268,33 @@ fn clone_once(url: &str, dest: &Path, account: Option<&crate::accounts::Account>
         ""
     };
     bail!("{}{hint}", if err.is_empty() { "git clone failed".to_string() } else { err })
+}
+
+#[cfg(test)]
+mod windows_path_tests {
+    use super::windows_path::*;
+
+    #[test]
+    fn registry_output_is_parsed() {
+        let out = "\r\nHKEY_LOCAL_MACHINE\\SYSTEM\\X\\Environment\r\n    Path    REG_EXPAND_SZ    C:\\Windows;%SystemRoot%\\system32;C:\\Program Files\\Git\\cmd\r\n";
+        assert_eq!(parse_reg_path(out).as_deref(), Some("C:\\Windows;%SystemRoot%\\system32;C:\\Program Files\\Git\\cmd"));
+        assert_eq!(parse_reg_path("ERROR: The system was unable to find the specified registry key or value."), None);
+        assert_eq!(parse_reg_path("    Path    REG_SZ    "), None);
+    }
+
+    #[test]
+    fn variables_are_expanded() {
+        let look = |n: &str| (n == "SystemRoot").then(|| "C:\\Windows".to_string());
+        assert_eq!(expand("%SystemRoot%\\system32;%Nope%\\x", &look), "C:\\Windows\\system32;%Nope%\\x");
+        assert_eq!(expand("100%", &look), "100%");
+        assert_eq!(expand("a%%b", &look), "a%%b");
+    }
+
+    #[test]
+    fn merging_adds_only_new_folders() {
+        let m = merge("C:\\a;C:\\b\\", &["c:\\B;C:\\c".to_string(), "".to_string()]);
+        assert_eq!(m, "C:\\a;C:\\b\\;C:\\c");
+    }
 }
 
 #[cfg(test)]

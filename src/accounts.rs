@@ -1,4 +1,5 @@
-//! Linked hosting accounts (GitHub now, GitLab later): sign in with the provider's device flow,
+//! Linked hosting accounts (GitHub and GitLab, including self-hosted GitLab): sign in with the
+//! provider's device flow (or a personal access token for self-hosted servers),
 //! keep the tokens in the system keychain, list the repositories an account can see, and hand
 //! git a short-lived credential for HTTPS clones, fetches and pushes.
 //!
@@ -25,14 +26,21 @@ use crate::net::http;
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub enum Provider {
     GitHub,
+    GitLab,
 }
 
+/// Public identifier of Braid's GitLab application (gitlab.com). Like GitHub's it is not a secret:
+/// the device flow needs no client secret. (Self-hosted servers do not know this application, so
+/// they use a personal access token instead.)
+const GITLAB_CLIENT_ID: &str = "88ffbd58eb3a6db7e9b35d386a5e5e83fb237e65fc5c4544543f4e79c6cdb290";
+
 impl Provider {
-    pub const ALL: [Provider; 1] = [Provider::GitHub];
+    pub const ALL: [Provider; 2] = [Provider::GitHub, Provider::GitLab];
 
     pub fn id(self) -> &'static str {
         match self {
             Provider::GitHub => "github",
+            Provider::GitLab => "gitlab",
         }
     }
 
@@ -43,12 +51,15 @@ impl Provider {
     pub fn name(self) -> &'static str {
         match self {
             Provider::GitHub => "GitHub",
+            Provider::GitLab => "GitLab",
         }
     }
 
-    pub fn host(self) -> &'static str {
+    /// The hosted service (self-hosted GitLab servers have their own host name).
+    pub fn default_host(self) -> &'static str {
         match self {
             Provider::GitHub => "github.com",
+            Provider::GitLab => "gitlab.com",
         }
     }
 
@@ -57,45 +68,102 @@ impl Provider {
     fn client_id(self) -> &'static str {
         match self {
             Provider::GitHub => "Ov23liFe3tybmxceGg2b",
+            Provider::GitLab => GITLAB_CLIENT_ID,
         }
     }
 
     fn device_code_url(self) -> &'static str {
-        "https://github.com/login/device/code"
+        match self {
+            Provider::GitHub => "https://github.com/login/device/code",
+            Provider::GitLab => "https://gitlab.com/oauth/authorize_device",
+        }
     }
 
     fn token_url(self) -> &'static str {
-        "https://github.com/login/oauth/access_token"
+        match self {
+            Provider::GitHub => "https://github.com/login/oauth/access_token",
+            Provider::GitLab => "https://gitlab.com/oauth/token",
+        }
     }
 
-    fn api(self) -> String {
+    fn api(self, host: &str) -> String {
         // Development builds can point at a local stand-in server (never compiled into releases).
         #[cfg(debug_assertions)]
-        if let Ok(url) = std::env::var("BRAID_GITHUB_API") {
-            return url;
+        {
+            let var = match self {
+                Provider::GitHub => "BRAID_GITHUB_API",
+                Provider::GitLab => "BRAID_GITLAB_API",
+            };
+            if let Ok(url) = std::env::var(var) {
+                return url;
+            }
         }
-        "https://api.github.com".into()
+        match self {
+            Provider::GitHub => "https://api.github.com".into(),
+            Provider::GitLab => format!("https://{host}/api/v4"),
+        }
     }
 
     /// `private`: also read private repositories (GitHub offers no read-only scope for them).
     pub fn scope(self, private: bool) -> &'static str {
-        if private { "repo read:org" } else { "public_repo" }
+        match self {
+            Provider::GitHub => if private { "repo read:org" } else { "public_repo" },
+            Provider::GitLab => "read_api read_repository write_repository",
+        }
+    }
+
+    /// Is signing in through the browser available (it needs Braid's app registered there)?
+    pub fn browser_sign_in(self) -> bool {
+        !self.client_id().is_empty()
+    }
+
+    /// Can the user choose to share only public repositories when signing in?
+    pub fn offers_public_only(self) -> bool {
+        self == Provider::GitHub
+    }
+
+    /// User name git sends together with the token over HTTPS.
+    fn git_user(self) -> &'static str {
+        match self {
+            Provider::GitHub => "x-access-token",
+            Provider::GitLab => "oauth2",
+        }
     }
 }
 
 #[derive(Clone, PartialEq, Eq, Debug, Hash)]
 pub struct Account {
     pub provider: Provider,
+    /// `github.com`, `gitlab.com` or the host name of a self-hosted GitLab server.
+    pub host: String,
     pub login: String,
 }
 
 impl Account {
+    pub fn new(provider: Provider, host: &str, login: &str) -> Account {
+        Account { provider, host: host.to_string(), login: login.to_string() }
+    }
+
+    fn on_default_host(&self) -> bool {
+        self.host == self.provider.default_host()
+    }
+
+    /// Name under which the token is kept in the keychain. Accounts on the hosted services keep
+    /// the plain `provider:login` form, so sign-ins made by earlier versions still work.
     pub fn key(&self) -> String {
-        format!("{}:{}", self.provider.id(), self.login)
+        if self.on_default_host() {
+            format!("{}:{}", self.provider.id(), self.login)
+        } else {
+            format!("{}:{}:{}", self.provider.id(), self.host, self.login)
+        }
     }
 
     pub fn label(&self) -> String {
-        format!("{} @{}", self.provider.name(), self.login)
+        if self.on_default_host() {
+            format!("{} @{}", self.provider.name(), self.login)
+        } else {
+            format!("{} @{} ({})", self.provider.name(), self.login, self.host)
+        }
     }
 }
 
@@ -110,7 +178,8 @@ fn parse_accounts(text: &str) -> Vec<Account> {
     for line in text.lines() {
         let mut it = line.split('\t');
         if let (Some(p), Some(login)) = (it.next().and_then(Provider::from_id), it.next()) {
-            let a = Account { provider: p, login: login.trim().to_string() };
+            let host = it.next().map(str::trim).filter(|h| !h.is_empty()).unwrap_or(p.default_host());
+            let a = Account::new(p, host, login.trim());
             if !a.login.is_empty() && !out.contains(&a) {
                 out.push(a);
             }
@@ -128,7 +197,7 @@ fn save_list(list: &[Account]) {
         if let Some(d) = f.parent() {
             let _ = std::fs::create_dir_all(d);
         }
-        let text: String = list.iter().map(|a| format!("{}\t{}\n", a.provider.id(), a.login)).collect();
+        let text: String = list.iter().map(|a| format!("{}\t{}\t{}\n", a.provider.id(), a.login, a.host)).collect();
         let _ = std::fs::write(f, text);
     }
 }
@@ -162,14 +231,25 @@ mod vault {
     const SERVICE: &str = "Braid";
     static SESSION: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(Default::default);
 
+    /// Development builds can keep secrets out of the real keychain while testing.
+    fn memory_only() -> bool {
+        cfg!(debug_assertions) && std::env::var_os("BRAID_TEST_TOKEN").is_some()
+    }
+
     pub fn set(key: &str, secret: &str) -> Result<()> {
         SESSION.lock().unwrap().insert(key.to_string(), secret.to_string());
+        if memory_only() {
+            return Ok(());
+        }
         persist(key, secret)
     }
 
     pub fn get(key: &str) -> Option<String> {
         if let Some(s) = SESSION.lock().unwrap().get(key) {
             return Some(s.clone());
+        }
+        if memory_only() {
+            return None;
         }
         let s = load(key)?;
         SESSION.lock().unwrap().insert(key.to_string(), s.clone());
@@ -178,7 +258,9 @@ mod vault {
 
     pub fn delete(key: &str) {
         SESSION.lock().unwrap().remove(key);
-        erase(key);
+        if !memory_only() {
+            erase(key);
+        }
     }
 
     #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -291,6 +373,9 @@ pub fn access_token(a: &Account) -> Result<String> {
         bail!("The sign-in for {} has expired. Sign in again.", a.label());
     };
     let p = a.provider;
+    if p.client_id().is_empty() {
+        bail!("The sign-in for {} has expired. Sign in again.", a.label());
+    }
     let res = http(
         "POST",
         p.token_url(),
@@ -306,12 +391,16 @@ pub fn access_token(a: &Account) -> Result<String> {
     }
 }
 
-fn bearer(token: &str) -> Vec<(&'static str, String)> {
-    vec![
-        ("Authorization", format!("Bearer {token}")),
-        ("Accept", "application/vnd.github+json".into()),
-        ("X-GitHub-Api-Version", "2022-11-28".into()),
-    ]
+fn bearer(p: Provider, token: &str) -> Vec<(&'static str, String)> {
+    let mut h = vec![("Authorization", format!("Bearer {token}"))];
+    match p {
+        Provider::GitHub => {
+            h.push(("Accept", "application/vnd.github+json".into()));
+            h.push(("X-GitHub-Api-Version", "2022-11-28".into()));
+        }
+        Provider::GitLab => h.push(("Accept", "application/json".into())),
+    }
+    h
 }
 
 // ---------------------------------------------------------------- device flow
@@ -329,20 +418,27 @@ fn parse_device_code(body: &str) -> Result<DeviceCode> {
     let v: Value = serde_json::from_str(body).map_err(|_| anyhow!("unexpected reply from the sign-in server"))?;
     if let Some(e) = v["error"].as_str() {
         if e == "device_flow_disabled" {
-            bail!("Device sign-in is turned off for Braid's GitHub app.");
+            bail!("Device sign-in is turned off for Braid's app.");
         }
         bail!("{}", v["error_description"].as_str().unwrap_or(e));
     }
     Ok(DeviceCode {
         device_code: v["device_code"].as_str().ok_or_else(|| anyhow!("missing device code"))?.to_string(),
         user_code: v["user_code"].as_str().ok_or_else(|| anyhow!("missing user code"))?.to_string(),
-        verification_uri: v["verification_uri"].as_str().unwrap_or("https://github.com/login/device").to_string(),
+        verification_uri: v["verification_uri_complete"]
+            .as_str()
+            .or(v["verification_uri"].as_str())
+            .unwrap_or("https://github.com/login/device")
+            .to_string(),
         interval: v["interval"].as_u64().unwrap_or(5).max(1),
         expires_in: v["expires_in"].as_u64().unwrap_or(900),
     })
 }
 
 pub fn start_device_flow(p: Provider, private: bool) -> Result<DeviceCode> {
+    if p.client_id().is_empty() {
+        bail!("Signing in to {} with the browser is not available yet. Add it with an access token instead.", p.name());
+    }
     let res = http(
         "POST",
         p.device_code_url(),
@@ -423,8 +519,8 @@ pub fn finish_device_flow(p: Provider, code: &DeviceCode, attempt: u64) -> Resul
             TokenReply::SlowDown(i) => interval = i.max(interval + 5),
             TokenReply::Failed(e) => bail!("{e}"),
             TokenReply::Granted(tokens) => {
-                let login = fetch_login(p, &tokens.access)?;
-                let acct = Account { provider: p, login };
+                let login = fetch_login(p, p.default_host(), &tokens.access)?;
+                let acct = Account::new(p, p.default_host(), &login);
                 let warn = store_tokens(&acct, &tokens).err().map(|e| format!("{e}. You will need to sign in again next time."));
                 add_account(&acct);
                 return Ok((acct, warn));
@@ -433,13 +529,47 @@ pub fn finish_device_flow(p: Provider, code: &DeviceCode, attempt: u64) -> Resul
     }
 }
 
-fn fetch_login(p: Provider, token: &str) -> Result<String> {
-    let res = http("GET", &format!("{}/user", p.api()), &bearer(token), &[])?;
+fn fetch_login(p: Provider, host: &str, token: &str) -> Result<String> {
+    let res = http("GET", &format!("{}/user", p.api(host)), &bearer(p, token), &[])?;
+    if res.status == 401 {
+        bail!("{} did not accept the token.", p.name());
+    }
     if res.status != 200 {
         bail!("could not read the account name (HTTP {})", res.status);
     }
     let v: Value = serde_json::from_str(&res.body)?;
-    v["login"].as_str().map(str::to_string).ok_or_else(|| anyhow!("the server did not return an account name"))
+    let key = match p {
+        Provider::GitHub => "login",
+        Provider::GitLab => "username",
+    };
+    v[key].as_str().map(str::to_string).ok_or_else(|| anyhow!("the server did not return an account name"))
+}
+
+/// A host name typed by the user (`gitlab.example.com`, possibly with `https://`, a port or a
+/// trailing slash) -> the bare host, or None if it is not one.
+pub fn clean_host(input: &str) -> Option<String> {
+    let t = input.trim().trim_start_matches("https://").trim_end_matches('/');
+    let ok = !t.is_empty()
+        && t.len() <= 253
+        && !t.starts_with(['.', '-', ':'])
+        && t.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':'))
+        && t.contains('.');
+    ok.then(|| t.to_lowercase())
+}
+
+/// Links a GitLab account with a personal access token (the way in for self-hosted servers).
+/// The token is checked against the server before anything is saved.
+pub fn sign_in_with_token(p: Provider, host: &str, token: &str) -> Result<(Account, Option<String>)> {
+    let token = token.trim();
+    if token.is_empty() {
+        bail!("Paste the access token first.");
+    }
+    let login = fetch_login(p, host, token)?;
+    let acct = Account::new(p, host, &login);
+    let tokens = Tokens { access: token.to_string(), refresh: None, expires_at: None };
+    let warn = store_tokens(&acct, &tokens).err().map(|e| format!("{e}. You will need to sign in again next time."));
+    add_account(&acct);
+    Ok((acct, warn))
 }
 
 // ---------------------------------------------------------------- repositories
@@ -465,17 +595,32 @@ impl RepoEntry {
 fn parse_repos(body: &str, account: &Account) -> Result<Vec<RepoEntry>> {
     let v: Value = serde_json::from_str(body)?;
     let arr = v.as_array().ok_or_else(|| anyhow!("unexpected reply from {}", account.provider.name()))?;
+    let gitlab = account.provider == Provider::GitLab;
     Ok(arr
         .iter()
         .filter_map(|r| {
-            Some(RepoEntry {
-                account: account.clone(),
-                full_name: r["full_name"].as_str()?.to_string(),
-                https_url: r["clone_url"].as_str()?.to_string(),
-                ssh_url: r["ssh_url"].as_str().unwrap_or_default().to_string(),
-                private: r["private"].as_bool().unwrap_or(false),
-                description: r["description"].as_str().unwrap_or_default().to_string(),
-                pushed: r["pushed_at"].as_str().or(r["updated_at"].as_str()).unwrap_or_default().to_string(),
+            let text = |k: &str| r[k].as_str().unwrap_or_default().to_string();
+            Some(if gitlab {
+                RepoEntry {
+                    account: account.clone(),
+                    full_name: r["path_with_namespace"].as_str()?.to_string(),
+                    https_url: r["http_url_to_repo"].as_str()?.to_string(),
+                    ssh_url: text("ssh_url_to_repo"),
+                    // GitLab also has "internal" (visible to every signed-in user): not public.
+                    private: r["visibility"].as_str().is_some_and(|v| v != "public"),
+                    description: text("description"),
+                    pushed: r["last_activity_at"].as_str().map_or_else(|| text("updated_at"), str::to_string),
+                }
+            } else {
+                RepoEntry {
+                    account: account.clone(),
+                    full_name: r["full_name"].as_str()?.to_string(),
+                    https_url: r["clone_url"].as_str()?.to_string(),
+                    ssh_url: text("ssh_url"),
+                    private: r["private"].as_bool().unwrap_or(false),
+                    description: text("description"),
+                    pushed: r["pushed_at"].as_str().map_or_else(|| text("updated_at"), str::to_string),
+                }
             })
         })
         .collect())
@@ -488,30 +633,68 @@ pub fn cached_repos(a: &Account) -> Vec<RepoEntry> {
     CACHE.lock().unwrap().get(a).cloned().unwrap_or_default()
 }
 
-/// Every repository the account can read (its own, shared with it, and its organisations'),
-/// most recently pushed first. Stops after 1000.
-pub fn list_repos(a: &Account) -> Result<Vec<RepoEntry>> {
-    let token = access_token(a)?;
-    let mut all = Vec::new();
-    for page in 1..=10 {
-        let url = format!(
-            "{}/user/repos?per_page=100&sort=pushed&direction=desc&affiliation=owner,collaborator,organization_member&page={page}",
-            a.provider.api()
-        );
-        let res = http("GET", &url, &bearer(&token), &[])?;
-        match res.status {
-            200 => {}
-            401 => bail!("The sign-in for {} is no longer valid. Sign in again.", a.label()),
-            403 => bail!("{} refused the request (rate limit or the organisation blocks Braid).", a.provider.name()),
-            s => bail!("{} returned HTTP {s}", a.provider.name()),
-        }
-        let batch = parse_repos(&res.body, a)?;
-        let n = batch.len();
-        all.extend(batch);
-        if n < 100 {
-            break;
-        }
+/// One page (up to 100) of the account's repositories, plus the start of the raw reply (kept for
+/// error messages).
+fn fetch_page(a: &Account, token: &str, page: usize) -> Result<(Vec<RepoEntry>, String)> {
+    let api = a.provider.api(&a.host);
+    let url = match a.provider {
+        Provider::GitHub => format!(
+            "{api}/user/repos?per_page=100&sort=pushed&direction=desc&affiliation=owner,collaborator,organization_member&page={page}"
+        ),
+        Provider::GitLab => format!(
+            "{api}/projects?membership=true&archived=false&order_by=last_activity_at&sort=desc&per_page=100&page={page}"
+        ),
+    };
+    let res = http("GET", &url, &bearer(a.provider, token), &[])?;
+    let snippet: String = res.body.chars().filter(|c| !c.is_control()).take(160).collect();
+    match res.status {
+        200 => {}
+        401 => bail!("The sign-in for {} is no longer valid. Sign in again.", a.label()),
+        403 => bail!("{} refused the request (rate limit, or a missing permission): {snippet}", a.provider.name()),
+        s => bail!("{} returned HTTP {s}: {snippet}", a.provider.name()),
     }
+    Ok((parse_repos(&res.body, a)?, snippet))
+}
+
+/// Every repository the account can read (its own, shared with it, and its organisations' or
+/// groups'), most recently active first. Pages are requested four at a time, because accounts
+/// with many repositories otherwise wait for one round trip per page. Stops after 1000.
+pub fn list_repos(a: &Account) -> Result<Vec<RepoEntry>> {
+    const AT_ONCE: usize = 4;
+    const LAST_PAGE: usize = 10;
+    let token = access_token(a)?;
+    let mut all: Vec<RepoEntry> = Vec::new();
+    let mut first = 1;
+    'pages: while first <= LAST_PAGE {
+        let pages: Vec<usize> = (first..first + AT_ONCE).filter(|p| *p <= LAST_PAGE).collect();
+        let results: Vec<Result<(Vec<RepoEntry>, String)>> = std::thread::scope(|s| {
+            let handles: Vec<_> = pages
+                .iter()
+                .map(|&p| {
+                    let token = token.as_str();
+                    s.spawn(move || fetch_page(a, token, p))
+                })
+                .collect();
+            handles.into_iter().map(|h| h.join().unwrap_or_else(|_| Err(anyhow!("the request failed")))).collect()
+        });
+        for (page, result) in pages.iter().zip(results) {
+            let (batch, snippet) = result?;
+            if *page == 1 && batch.is_empty() {
+                bail!(
+                    "{} lists no repositories for @{}. Is this the account that owns or belongs to your projects? (reply: {snippet})",
+                    a.provider.name(),
+                    a.login
+                );
+            }
+            let n = batch.len();
+            all.extend(batch);
+            if n < 100 {
+                break 'pages;
+            }
+        }
+        first += AT_ONCE;
+    }
+    all.sort_by(|x, y| y.pushed.cmp(&x.pushed));
     CACHE.lock().unwrap().insert(a.clone(), all.clone());
     Ok(all)
 }
@@ -535,17 +718,17 @@ fn base64(input: &[u8]) -> String {
 /// (and only to that host) for one command. Nothing is stored in the repository.
 pub fn git_auth_env(a: &Account) -> Result<Vec<(String, String)>> {
     let token = access_token(a)?;
-    let header = format!("Authorization: Basic {}", base64(format!("x-access-token:{token}").as_bytes()));
+    let header = format!("Authorization: Basic {}", base64(format!("{}:{token}", a.provider.git_user()).as_bytes()));
     Ok(vec![
         ("GIT_CONFIG_COUNT".into(), "1".into()),
-        ("GIT_CONFIG_KEY_0".into(), format!("http.https://{}/.extraHeader", a.provider.host())),
+        ("GIT_CONFIG_KEY_0".into(), format!("http.https://{}/.extraHeader", a.host)),
         ("GIT_CONFIG_VALUE_0".into(), header),
     ])
 }
 
-/// Does this URL belong to the provider (so the account's token may be offered for it)?
-pub fn url_matches(p: Provider, url: &str) -> bool {
-    url.trim().to_lowercase().starts_with(&format!("https://{}/", p.host()))
+/// Does this URL belong to the account's host (so its token may be offered for it)?
+pub fn url_matches(a: &Account, url: &str) -> bool {
+    url.trim().to_lowercase().starts_with(&format!("https://{}/", a.host.to_lowercase()))
 }
 
 fn repo_accounts_file() -> Option<std::path::PathBuf> {
@@ -562,7 +745,7 @@ pub fn remember_repo(path: &Path, a: &Account) {
         .filter(|l| l.split('\t').next() != Some(key.as_str()))
         .map(str::to_string)
         .collect();
-    lines.push(format!("{key}\t{}\t{}", a.provider.id(), a.login));
+    lines.push(format!("{key}\t{}\t{}\t{}", a.provider.id(), a.login, a.host));
     if let Some(d) = f.parent() {
         let _ = std::fs::create_dir_all(d);
     }
@@ -579,7 +762,8 @@ pub fn account_for_repo(path: &Path) -> Option<Account> {
         }
         let provider = Provider::from_id(it.next()?)?;
         let login = it.next()?.to_string();
-        let a = Account { provider, login };
+        let host = it.next().map(str::trim).filter(|h| !h.is_empty()).unwrap_or(provider.default_host()).to_string();
+        let a = Account { provider, host, login };
         list().contains(&a).then_some(a)
     })
 }
@@ -589,7 +773,11 @@ mod tests {
     use super::*;
 
     fn acct() -> Account {
-        Account { provider: Provider::GitHub, login: "octo".into() }
+        Account::new(Provider::GitHub, "github.com", "octo")
+    }
+
+    fn lab(host: &str) -> Account {
+        Account::new(Provider::GitLab, host, "tux")
     }
 
     #[test]
@@ -657,9 +845,63 @@ mod tests {
 
     #[test]
     fn provider_urls() {
-        assert!(url_matches(Provider::GitHub, "https://github.com/a/b.git"));
-        assert!(url_matches(Provider::GitHub, "HTTPS://GitHub.com/a/b"));
-        assert!(!url_matches(Provider::GitHub, "git@github.com:a/b.git"));
-        assert!(!url_matches(Provider::GitHub, "https://github.com.evil.example/a/b"));
+        let g = acct();
+        assert!(url_matches(&g, "https://github.com/a/b.git"));
+        assert!(url_matches(&g, "HTTPS://GitHub.com/a/b"));
+        assert!(!url_matches(&g, "git@github.com:a/b.git"));
+        assert!(!url_matches(&g, "https://github.com.evil.example/a/b"));
+        // A token for one GitLab server is never offered to another host.
+        let corp = lab("git.corp.example");
+        assert!(url_matches(&corp, "https://git.corp.example/team/app.git"));
+        assert!(!url_matches(&corp, "https://gitlab.com/team/app.git"));
+        assert!(!url_matches(&lab("gitlab.com"), "https://git.corp.example/team/app.git"));
+    }
+
+    #[test]
+    fn keychain_names_stay_compatible() {
+        // GitHub sign-ins made by 0.2.0 were stored as "github:<login>".
+        assert_eq!(acct().key(), "github:octo");
+        assert_eq!(lab("gitlab.com").key(), "gitlab:tux");
+        assert_eq!(lab("git.corp.example").key(), "gitlab:git.corp.example:tux");
+        assert_eq!(lab("git.corp.example").label(), "GitLab @tux (git.corp.example)");
+        assert_eq!(lab("gitlab.com").label(), "GitLab @tux");
+    }
+
+    #[test]
+    fn account_file_keeps_hosts() {
+        let l = parse_accounts("github\tocto\ngitlab\ttux\tgit.corp.example\ngitlab\ttux\ngitlab\ttux\tgitlab.com\n");
+        assert_eq!(l.len(), 3); // the last line repeats the plain gitlab.com one
+        assert_eq!(l[1].host, "git.corp.example");
+        assert_eq!(l[2].host, "gitlab.com");
+        assert_eq!(l[0].host, "github.com");
+    }
+
+    #[test]
+    fn gitlab_project_list_reply() {
+        let body = r#"[{"path_with_namespace":"team/app","http_url_to_repo":"https://git.corp.example/team/app.git","ssh_url_to_repo":"git@git.corp.example:team/app.git","visibility":"internal","description":"The app","last_activity_at":"2026-02-03T00:00:00Z"},
+                       {"path_with_namespace":"me/open","http_url_to_repo":"https://git.corp.example/me/open.git","visibility":"public","description":null},
+                       {"id":1}]"#;
+        let r = parse_repos(body, &lab("git.corp.example")).unwrap();
+        assert_eq!(r.len(), 2);
+        assert_eq!((r[0].full_name.as_str(), r[0].private, r[0].pushed.as_str()), ("team/app", true, "2026-02-03T00:00:00Z"));
+        assert!(!r[1].private);
+        assert_eq!(r[1].description, "");
+        assert!(parse_repos(r#"{"message":"401 Unauthorized"}"#, &lab("gitlab.com")).is_err());
+    }
+
+    #[test]
+    fn host_names_are_cleaned() {
+        assert_eq!(clean_host(" https://GitLab.Corp.example/ ").as_deref(), Some("gitlab.corp.example"));
+        assert_eq!(clean_host("git.corp.example:8443").as_deref(), Some("git.corp.example:8443"));
+        assert_eq!(clean_host("localhost"), None);
+        assert_eq!(clean_host("a.com/evil path"), None);
+        assert_eq!(clean_host("http://a.com"), None);
+        assert_eq!(clean_host(""), None);
+    }
+
+    #[test]
+    fn gitlab_device_reply_prefers_the_complete_link() {
+        let body = r#"{"device_code":"dc","user_code":"ABCD","verification_uri":"https://gitlab.com/oauth/device","verification_uri_complete":"https://gitlab.com/oauth/device?user_code=ABCD","expires_in":300,"interval":5}"#;
+        assert!(parse_device_code(body).unwrap().verification_uri.ends_with("user_code=ABCD"));
     }
 }

@@ -103,6 +103,25 @@ pub(crate) fn primary_button(id: impl Into<ElementId>, label: impl Into<SharedSt
     }
 }
 
+/// Three dots that light up in turn: shows that something is still being fetched.
+fn spinner() -> impl IntoElement {
+    div().flex().items_center().gap(px(4.)).children((0..3usize).map(|i| {
+        div()
+            .size(px(6.))
+            .rounded_full()
+            .bg(theme::accent())
+            .with_animation(
+                ("spinner-dot", i),
+                Animation::new(std::time::Duration::from_millis(1100)).repeat(),
+                move |dot, t| {
+                    let phase = (t - i as f32 * 0.2).rem_euclid(1.0);
+                    let lit = if phase < 0.5 { phase * 2.0 } else { (1.0 - phase) * 2.0 };
+                    dot.opacity(0.2 + 0.8 * lit)
+                },
+            )
+    }))
+}
+
 fn status_color(c: char) -> Rgba {
     match c {
         'A' | 'U' | '?' => theme::green(),
@@ -1563,6 +1582,7 @@ impl RepoView {
         let mut header: Option<String> = None;
         let mut hint = "↑↓ select   Enter choose   Esc close".to_string();
         let mut status: Option<(String, bool)> = None;
+        let mut loading: Option<String> = None;
         let mut input = self.prompt_input.clone();
         let mut show_rows = true;
         match &p.stage {
@@ -1587,11 +1607,19 @@ impl RepoView {
                 });
                 status = if let Some(e) = p.cloud.errors.first() {
                     Some((e.clone(), true))
-                } else if p.cloud.pending > 0 && p.cloud.repos.is_empty() {
-                    Some(("Loading repositories…".into(), false))
+                } else if n > 0 && p.cloud.pending == 0 && p.cloud.repos.is_empty() {
+                    Some(("No repositories found. Only projects you are a member of are listed (a group membership counts).".into(), false))
                 } else {
                     None
                 };
+                if !p.cloud.loading.is_empty() {
+                    let found = p.cloud.repos.len();
+                    loading = Some(format!(
+                        "Loading {}…{}",
+                        p.cloud.loading.join(", "),
+                        if found > 0 { format!("   ({found} repositories so far)") } else { String::new() }
+                    ));
+                }
                 hint = match (n, p.cloud.checked.len()) {
                     (0, _) => "↑↓ select   Enter choose   Esc close".into(),
                     (_, 0) => format!("↑↓ select   Enter tick/untick   {MOD}Enter clone   Esc close   (type “sign out” to remove an account)"),
@@ -1605,14 +1633,33 @@ impl RepoView {
                     (Some(e), _) => (e.clone(), true),
                     (None, Some(c)) => (
                         format!(
-                            "Enter the code {} at {}. The code is already copied, and your browser should have opened. Waiting for you to approve…",
-                            c.user_code, c.verification_uri
+                            "Enter the code {} at {}. The code is already copied, and your browser should have opened. Waiting for you to approve… (the code is valid for {} minutes)",
+                            c.user_code, c.verification_uri, (c.expires_in / 60).max(1)
                         ),
                         false,
                     ),
                     (None, None) => ("Contacting the sign-in server…".into(), false),
                 });
                 hint = "Esc cancel".into();
+            }
+            Stage::GitLabHost => {
+                header = Some("Add a GitLab account with an access token".into());
+                show_rows = false;
+                status = Some(("Type the address of your GitLab server (gitlab.com works too), then press Enter.".into(), false));
+                hint = "Enter continue   Esc back".into();
+            }
+            Stage::GitLabToken { host, error } => {
+                header = Some(format!("Access token for {host}"));
+                input = self.password_input.clone();
+                show_rows = false;
+                status = Some(match error {
+                    Some(e) => (e.clone(), true),
+                    None => (
+                        "Create a token with the read_api, read_repository and write_repository permissions (your browser opened the page), paste it here and press Enter.".into(),
+                        false,
+                    ),
+                });
+                hint = "Enter sign in   Esc back   (the token is kept in the system keychain)".into();
             }
             Stage::Browse { host, listing, error } => {
                 header = Some(format!("{host}:{}", listing.as_ref().map_or("…", |l| l.path.as_str())));
@@ -1641,7 +1688,7 @@ impl RepoView {
                     Item::Repo(r) => {
                         if p.cloud.checked.contains(&r.key()) { "☑" } else { "☐" }
                     }
-                    Item::AddAccount(..) => "＋",
+                    Item::AddAccount(..) | Item::AddToken(_) => "＋",
                     Item::SignOut(_) => "⎋",
                 };
                 list = list.child(
@@ -1702,6 +1749,19 @@ impl RepoView {
                         .child(div().px_3().py_2().border_b_1().border_color(theme::border()).child(input))
                         .when_some(status, |d, (s, err)| {
                             d.child(div().px_3().py_2().text_color(if err { theme::red() } else { theme::dim() }).child(s))
+                        })
+                        .when_some(loading, |d, text| {
+                            d.child(
+                                div()
+                                    .px_3()
+                                    .py_2()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .text_color(theme::dim())
+                                    .child(spinner())
+                                    .child(div().flex_1().truncate().child(text)),
+                            )
                         })
                         .child(div().relative().child(list).child(scrollbar("picker-bar", self.picker_scroll.clone())))
                         .child(
@@ -1829,7 +1889,7 @@ impl RepoView {
                                 .when(is_clone, |d| {
                                     d.child(
                                         div().flex().child(
-                                            button("clone-accounts", "Choose from my GitHub account…")
+                                            button("clone-accounts", "Choose from my accounts…")
                                                 .on_click(cx.listener(|this, _, w, cx| this.open_repo_browser(w, cx))),
                                         ),
                                     )
@@ -1964,7 +2024,7 @@ impl RepoView {
                                     cx.open_url("https://git-scm.com/downloads");
                                 })))
                                 .child(primary_button("git-recheck", "Check again", true).px_4().on_click(cx.listener(|this, _, _, cx| {
-                                    this.git_missing = git::git_version().is_none();
+                                    this.git_missing = git::locate_git().is_none();
                                     cx.notify();
                                 }))),
                         ),

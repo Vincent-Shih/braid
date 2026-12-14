@@ -6,6 +6,18 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-14
+
+### Added
+- **GitLab accounts**: sign in to gitlab.com from the browser, or add a self-hosted GitLab server with a personal access token. GitHub, gitlab.com and several servers can be linked at the same time; their repositories appear in one list, and each repository is cloned, fetched and pushed with the account it came from. A token is only ever sent to its own server.
+- A loading indicator with progress while the repository list is fetched, and a clear message when an account lists no repositories (for example when the browser was signed in to a different GitLab account).
+
+### Changed
+- Repository lists are fetched four pages at a time, which makes accounts with many repositories load much faster.
+
+### Fixed
+- **Windows:** after installing Git while Braid was open, "Check again" did not find it. Braid now re-reads the current PATH and the usual Git install folders.
+
 ## [0.2.0] - 2026-12-14
 
 ### Added
@@ -51,7 +63,8 @@ First public release.
 - Native menus, an Input Method Editor (IME) friendly text field, and a dark theme.
 - Prebuilt packages for macOS (universal), Linux (x86_64, arm64) and Windows (x86_64, arm64).
 
-[Unreleased]: https://github.com/Vincent-Shih/braid/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/Vincent-Shih/braid/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/Vincent-Shih/braid/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/Vincent-Shih/braid/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/Vincent-Shih/braid/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/Vincent-Shih/braid/releases/tag/v0.1.0

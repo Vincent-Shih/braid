@@ -220,7 +220,7 @@ impl RepoView {
             clone_dest_input,
             clone_auth: None,
             clone_multi: Vec::new(),
-            git_missing: git::git_version().is_none(),
+            git_missing: git::locate_git().is_none(),
             password_input,
             picker: None,
             amend: false,
@@ -403,7 +403,7 @@ impl RepoView {
         // else every linked account of the matching host.
         let accounts: Vec<crate::accounts::Account> = match &self.clone_auth {
             Some((u, a)) if *u == url => vec![a.clone()],
-            _ => crate::accounts::list().into_iter().filter(|a| crate::accounts::url_matches(a.provider, &url)).collect(),
+            _ => crate::accounts::list().into_iter().filter(|a| crate::accounts::url_matches(a, &url)).collect(),
         };
         self.busy = Some(format!("Cloning {name}…"));
         cx.notify();
@@ -1249,7 +1249,7 @@ mod clone_name_tests {
 
     fn repo(full: &str) -> RepoEntry {
         RepoEntry {
-            account: Account { provider: Provider::GitHub, login: "me".into() },
+            account: Account::new(Provider::GitHub, "github.com", "me"),
             full_name: full.into(),
             https_url: String::new(),
             ssh_url: String::new(),

@@ -18,6 +18,10 @@ pub enum Stage {
     Repos,
     /// Waiting for the user to approve the code on the provider's website.
     SignIn { provider: Provider, code: Option<DeviceCode>, error: Option<String> },
+    /// Typing the address of a GitLab server to link with an access token.
+    GitLabHost,
+    /// Pasting the access token for that server.
+    GitLabToken { host: String, error: Option<String> },
 }
 
 /// State of the linked-accounts repository list.
@@ -29,6 +33,8 @@ pub struct Cloud {
     pub errors: Vec<String>,
     /// Keys (`RepoEntry::key`) of the repositories ticked for cloning.
     pub checked: Vec<String>,
+    /// Labels of the accounts whose repositories are still being fetched.
+    pub loading: Vec<String>,
 }
 
 const REPO_PLACEHOLDER: &str = "Search your repositories by name or description…";
@@ -54,6 +60,8 @@ pub enum Item {
     GoTo(String),
     Repo(Box<RepoEntry>),
     AddAccount(Provider, bool),
+    /// Link a GitLab account (gitlab.com or a self-hosted server) with an access token.
+    AddToken(Provider),
     SignOut(Account),
 }
 
@@ -133,6 +141,14 @@ impl RepoView {
     pub fn picker_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.picker.as_ref().map(|p| p.stage.clone()) {
             Some(Stage::Hosts) | Some(Stage::Repos) | None => self.close_picker(window, cx),
+            Some(Stage::GitLabHost) | Some(Stage::GitLabToken { .. }) => {
+                if let Some(p) = self.picker.as_mut() {
+                    p.stage = Stage::Repos;
+                    p.seq += 1;
+                }
+                self.enter_filter_mode(REPO_PLACEHOLDER, false, window, cx);
+                self.picker_filter_changed(cx);
+            }
             Some(Stage::SignIn { .. }) => {
                 accounts::cancel_sign_in();
                 if let Some(p) = self.picker.as_mut() {
@@ -201,16 +217,27 @@ impl RepoView {
                 if q.is_empty() || signing {
                     for prov in Provider::ALL {
                         let more = if p.cloud.accounts.iter().any(|a| a.provider == prov) { "another " } else { "" };
-                        rows.push(row(
-                            Item::AddAccount(prov, true),
-                            format!("Sign in to {more}{} account", prov.name()),
-                            "public and private repositories",
-                        ));
-                        rows.push(row(
-                            Item::AddAccount(prov, false),
-                            format!("Sign in to {more}{} account (public only)", prov.name()),
-                            "never asks for access to private repositories",
-                        ));
+                        if prov.browser_sign_in() {
+                            rows.push(row(
+                                Item::AddAccount(prov, true),
+                                format!("Sign in to {more}{} account", prov.name()),
+                                if prov.offers_public_only() { "public and private repositories" } else { "approve in your browser" },
+                            ));
+                        }
+                        if prov.browser_sign_in() && prov.offers_public_only() {
+                            rows.push(row(
+                                Item::AddAccount(prov, false),
+                                format!("Sign in to {more}{} account (public only)", prov.name()),
+                                "never asks for access to private repositories",
+                            ));
+                        }
+                        if prov == Provider::GitLab {
+                            rows.push(row(
+                                Item::AddToken(prov),
+                                format!("Add {more}{} account with an access token", prov.name()),
+                                "for a self-hosted server, or gitlab.com",
+                            ));
+                        }
                     }
                 }
                 let multi = p.cloud.accounts.len() > 1;
@@ -267,6 +294,10 @@ impl RepoView {
     /// Enter in the filter box.
     pub fn picker_accept(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(stage) = self.picker.as_ref().map(|p| p.stage.clone()) else { return };
+        if matches!(stage, Stage::GitLabHost) {
+            self.picker_gitlab_host(window, cx);
+            return;
+        }
         let rows = self.picker_rows(cx);
         let sel = self.picker.as_ref().map_or(0, |p| p.selected);
         let Some(r) = rows.get(sel).cloned() else { return };
@@ -304,6 +335,13 @@ impl RepoView {
             (Stage::Browse { host, .. }, Item::GoTo(p)) => self.picker_browse(host, p, window, cx),
             (_, Item::Repo(r)) => self.picker_toggle_repo(&r, cx),
             (_, Item::AddAccount(prov, private)) => self.picker_sign_in(prov, private, window, cx),
+            (_, Item::AddToken(_)) => {
+                if let Some(p) = self.picker.as_mut() {
+                    p.stage = Stage::GitLabHost;
+                    p.seq += 1;
+                }
+                self.enter_filter_mode("GitLab server address, e.g. gitlab.example.com", false, window, cx);
+            }
             (_, Item::SignOut(a)) => {
                 accounts::sign_out(&a);
                 self.show_toast(format!("Signed out of {}", a.label()), false, cx);
@@ -380,6 +418,10 @@ impl RepoView {
 
     /// Enter in the password box.
     pub fn picker_submit_password(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(Stage::GitLabToken { host, .. }) = self.picker.as_ref().map(|p| p.stage.clone()) {
+            self.picker_submit_token(host, window, cx);
+            return;
+        }
         let Some(Stage::Password { host, then, .. }) = self.picker.as_ref().map(|p| p.stage.clone()) else { return };
         let pw = self.password_input.read(cx).text().to_string();
         if pw.is_empty() {
@@ -458,7 +500,8 @@ impl RepoView {
         repos.sort_by(|a, b| b.pushed.cmp(&a.pushed));
         if let Some(p) = self.picker.as_mut() {
             let checked = std::mem::take(&mut p.cloud.checked);
-            p.cloud = Cloud { accounts: accounts.clone(), repos, pending: accounts.len(), errors: Vec::new(), checked };
+            let loading = accounts.iter().map(|a| a.label()).collect();
+            p.cloud = Cloud { accounts: accounts.clone(), repos, pending: accounts.len(), errors: Vec::new(), checked, loading };
         }
         for a in accounts {
             let acct = a.clone();
@@ -472,6 +515,7 @@ impl RepoView {
                     }
                     if let Some(p) = this.picker.as_mut() {
                         p.cloud.pending = p.cloud.pending.saturating_sub(1);
+                        p.cloud.loading.retain(|l| *l != a.label());
                         match res {
                             Ok(list) => {
                                 p.cloud.repos.retain(|r| r.account != a);
@@ -529,6 +573,71 @@ impl RepoView {
             window.focus(&h, cx);
         }
         cx.notify();
+    }
+
+    /// Enter on the server address: remember it and ask for the token (opening the page where
+    /// the token is created, already filled in).
+    fn picker_gitlab_host(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let typed = halfwidth(self.prompt_input.read(cx).text().trim());
+        let Some(host) = accounts::clean_host(&typed) else {
+            self.show_toast("Type the server address, like gitlab.example.com".to_string(), true, cx);
+            return;
+        };
+        // (Test builds with a stand-in token do not open the web page.)
+        if !(cfg!(debug_assertions) && std::env::var_os("BRAID_TEST_TOKEN").is_some()) {
+            cx.open_url(&format!(
+                "https://{host}/-/user_settings/personal_access_tokens?name=Braid&scopes=read_api,read_repository,write_repository"
+            ));
+        }
+        if let Some(p) = self.picker.as_mut() {
+            p.stage = Stage::GitLabToken { host, error: None };
+            p.seq += 1;
+        }
+        self.enter_filter_mode("Paste the access token", true, window, cx);
+    }
+
+    /// Enter on the token: check it with the server, then save the account.
+    fn picker_submit_token(&mut self, host: String, window: &mut Window, cx: &mut Context<Self>) {
+        let token = self.password_input.read(cx).text().trim().to_string();
+        if token.is_empty() {
+            return;
+        }
+        self.password_input.update(cx, |i, cx| i.set_text("", window, cx));
+        let seq = self.next_seq();
+        if let Some(p) = self.picker.as_mut() {
+            p.stage = Stage::GitLabToken { host: host.clone(), error: None };
+        }
+        self.show_toast("Checking the token…".to_string(), false, cx);
+        let h = host.clone();
+        self.spawn_bg(
+            window,
+            cx,
+            move || accounts::sign_in_with_token(Provider::GitLab, &h, &token),
+            move |this, res, window, cx| {
+                if this.picker.as_ref().map(|p| p.seq) != Some(seq) {
+                    return;
+                }
+                match res {
+                    Ok((acct, warning)) => {
+                        this.show_toast(format!("Signed in as {}", acct.label()), false, cx);
+                        if let Some(w) = warning {
+                            this.show_toast(w, true, cx);
+                        }
+                        if let Some(p) = this.picker.as_mut() {
+                            p.stage = Stage::Repos;
+                        }
+                        this.enter_filter_mode(REPO_PLACEHOLDER, false, window, cx);
+                        this.cloud_load(window, cx);
+                    }
+                    Err(e) => {
+                        if let Some(p) = this.picker.as_mut() {
+                            p.stage = Stage::GitLabToken { host, error: Some(e.to_string()) };
+                        }
+                        cx.notify();
+                    }
+                }
+            },
+        );
     }
 
     fn picker_sign_in(&mut self, provider: Provider, private: bool, window: &mut Window, cx: &mut Context<Self>) {
