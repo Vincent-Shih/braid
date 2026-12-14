@@ -21,13 +21,6 @@ pub enum GraphOrder {
 }
 
 impl GraphOrder {
-    pub fn git_arg(self) -> &'static str {
-        match self {
-            GraphOrder::Date => "--date-order",
-            GraphOrder::Topo => "--topo-order",
-        }
-    }
-
     pub fn id(self) -> &'static str {
         match self {
             GraphOrder::Date => "date",
@@ -333,7 +326,7 @@ pub struct RefLabel {
     pub is_head: bool,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Commit {
     pub hash: String,
     pub parents: Vec<String>,
@@ -445,6 +438,9 @@ impl Snapshot {
     pub fn commit(&self, hash: &str) -> Option<&Commit> {
         self.index.get(hash).map(|&i| &self.commits[i])
     }
+    pub fn rebuild_index(&mut self) {
+        self.index = self.commits.iter().enumerate().map(|(i, c)| (c.hash.clone(), i)).collect();
+    }
 }
 
 // ───────────────────────────── snapshot loading ─────────────────────────────
@@ -541,13 +537,15 @@ fn parse_log(out: &str) -> Vec<Commit> {
         .collect()
 }
 
-fn load_log(repo: &Loc, limit: usize, order: GraphOrder) -> Result<Vec<Commit>> {
-    let fmt = "--format=%H%x1f%P%x1f%an%x1f%at%x1f%ad%x1f%s%x1e";
+fn load_log(repo: &Loc, limit: usize) -> Result<Vec<Commit>> {
+    // Always fetch in `--date-order` so the `limit` window includes the newest commits of every
+    // branch; Date/Topo reordering happens instantaneously in memory in `graph::order_commits`.
+    // `%ct` is the committer timestamp that `git log --date-order` sorts by.
+    let fmt = "--format=%H%x1f%P%x1f%an%x1f%ct%x1f%ad%x1f%s%x1e";
     let n = format!("-n{limit}");
-    let ord = order.git_arg();
     let args = [
         "log",
-        ord,
+        "--date-order",
         "--date=format-local:%Y-%m-%d %H:%M",
         fmt,
         &n,
@@ -563,7 +561,7 @@ fn load_log(repo: &Loc, limit: usize, order: GraphOrder) -> Result<Vec<Commit>> 
             let msg = e.to_string();
             if msg.contains("unknown revision") || msg.contains("does not have any commits") {
                 let args = [
-                    "log", ord, "--date=format-local:%Y-%m-%d %H:%M", fmt, &n,
+                    "log", "--date-order", "--date=format-local:%Y-%m-%d %H:%M", fmt, &n,
                     "--branches", "--remotes", "--tags",
                 ];
                 Ok(run(repo, &args).map(|o| parse_log(&o)).unwrap_or_default())
@@ -625,10 +623,6 @@ fn detect_state(repo: &Loc) -> Option<RepoState> {
 }
 
 pub fn load_snapshot(loc: &Loc) -> Result<Snapshot> {
-    load_snapshot_ordered(loc, GraphOrder::default())
-}
-
-pub fn load_snapshot_ordered(loc: &Loc, order: GraphOrder) -> Result<Snapshot> {
     let root = find_root(loc)?;
     let repo = &root;
 
@@ -642,7 +636,7 @@ pub fn load_snapshot_ordered(loc: &Loc, order: GraphOrder) -> Result<Snapshot> {
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
 
-    let mut commits = load_log(repo, LOG_LIMIT, order)?;
+    let mut commits = load_log(repo, LOG_LIMIT)?;
     let truncated = commits.len() >= LOG_LIMIT;
 
     let mut local = Vec::new();
@@ -1686,8 +1680,6 @@ mod tests {
     #[test]
     fn graph_order_defaults_and_toggles() {
         assert_eq!(GraphOrder::default(), GraphOrder::Date);
-        assert_eq!(GraphOrder::Date.git_arg(), "--date-order");
-        assert_eq!(GraphOrder::Topo.git_arg(), "--topo-order");
         assert_eq!(GraphOrder::from_id("topo\n"), GraphOrder::Topo);
         assert_eq!(GraphOrder::from_id("date"), GraphOrder::Date);
         assert_eq!(GraphOrder::from_id("anything-else"), GraphOrder::Date);

@@ -559,8 +559,7 @@ impl RepoView {
         self.busy = Some("Opening repository".into());
         cx.notify();
         let p = path.clone();
-        let order = self.graph_order;
-        self.spawn_bg(window, cx, move || git::load_snapshot_ordered(&p, order), move |this, res, window, cx| {
+        self.spawn_bg(window, cx, move || git::load_snapshot(&p), move |this, res, window, cx| {
             this.busy = None;
             match res {
                 Ok(snap) => {
@@ -582,11 +581,10 @@ impl RepoView {
         let Some(root) = self.root.clone() else { return };
         self.gen_id += 1;
         let gen_id = self.gen_id;
-        let order = self.graph_order;
         self.spawn_bg(
             window,
             cx,
-            move || (git::load_snapshot_ordered(&root, order), git::fingerprint(&root)),
+            move || (git::load_snapshot(&root), git::fingerprint(&root)),
             move |this, (res, fp), window, cx| {
                 if this.gen_id != gen_id {
                     return;
@@ -602,13 +600,21 @@ impl RepoView {
         );
     }
 
-    pub fn set_graph_order(&mut self, order: GraphOrder, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn set_graph_order(&mut self, order: GraphOrder, _window: &mut Window, cx: &mut Context<Self>) {
         if self.graph_order == order {
             return;
         }
         self.graph_order = order;
         order.save();
-        self.reload(window, cx);
+        if let Some(snap_arc) = self.snap.as_mut() {
+            let snap = Arc::make_mut(snap_arc);
+            graph::order_commits(&mut snap.commits, order);
+            snap.rebuild_index();
+            let rows = graph::layout(&snap.commits);
+            self.graph_lanes = rows.iter().map(|r| r.width).max().unwrap_or(1).max(1);
+            self.rows = Arc::new(rows);
+            self.refresh_find(true);
+        }
         cx.notify();
     }
 
@@ -616,7 +622,9 @@ impl RepoView {
         self.set_graph_order(self.graph_order.toggle(), window, cx);
     }
 
-    fn apply(&mut self, snap: Snapshot, window: &mut Window, cx: &mut Context<Self>) {
+    fn apply(&mut self, mut snap: Snapshot, window: &mut Window, cx: &mut Context<Self>) {
+        graph::order_commits(&mut snap.commits, self.graph_order);
+        snap.rebuild_index();
         let rows = graph::layout(&snap.commits);
         self.graph_lanes = rows.iter().map(|r| r.width).max().unwrap_or(1).max(1);
         self.rows = Arc::new(rows);
