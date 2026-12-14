@@ -6,6 +6,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+- **Find on screen** (`Ctrl/⌘ + F`, `Edit > Find…`, or the **Find** toolbar button): search and highlight any text currently displayed across the commit graph, diff viewer, conflict resolver, commit details, changed files and sidebar. Toggle case sensitivity (`Aa`), see the match count and area badge, and jump between matches with `Enter` / `Shift + Enter` or `Ctrl/⌘ + G` / `Ctrl/⌘ + Shift + G` (`F3` / `Shift + F3`).
+
 ## [0.3.0] - 2026-12-14
 
 ### Added

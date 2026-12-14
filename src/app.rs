@@ -12,12 +12,13 @@ use gpui::{
 
 use crate::git::{self, ChangedFile, Loc, CommitDetail, DiffLine, DiffTarget, Op, ResetMode, Snapshot, WIP};
 use crate::conflict::{self, Choice, Segment};
+use crate::find::{FindState, MatchTarget};
 use crate::graph::{self, GraphRow};
 use crate::input::{InputEvent, TextInput};
 use crate::picker::Picker;
 use crate::remote;
 
-actions!(braid, [Quit, OpenRepo, CloneRepo, BrowseRepos, Refresh, ToggleSidebar, ToggleDetail, DialogOk, DialogCancel, DoCommit]);
+actions!(braid, [Quit, OpenRepo, CloneRepo, BrowseRepos, Refresh, ToggleSidebar, ToggleDetail, Find, FindNext, FindPrev, DialogOk, DialogCancel, DoCommit]);
 
 #[derive(Clone)]
 pub enum PromptKind {
@@ -121,6 +122,8 @@ pub struct RepoView {
     pub clone_multi: Vec<crate::accounts::RepoEntry>,
     pub git_missing: bool,
     pub password_input: Entity<TextInput>,
+    pub find_input: Entity<TextInput>,
+    pub find: FindState,
     pub picker: Option<Picker>,
     pub amend: bool,
     pub prompt: Option<Prompt>,
@@ -159,6 +162,7 @@ impl RepoView {
             t
         });
         let edit_input = cx.new(|cx| TextInput::multiline("Resolved text for this conflict", 5, cx));
+        let find_input = cx.new(|cx| TextInput::new("Find text on screen…", cx));
         let mut subs = Vec::new();
         subs.push(cx.subscribe_in(&prompt_input, window, |this, _, ev: &InputEvent, window, cx| {
             if this.picker.is_some() {
@@ -168,6 +172,7 @@ impl RepoView {
                     InputEvent::Changed => this.picker_filter_changed(cx),
                     InputEvent::Up => this.picker_move(-1, cx),
                     InputEvent::Down => this.picker_move(1, cx),
+                    InputEvent::SubmitPrev => {}
                 }
                 return;
             }
@@ -191,6 +196,12 @@ impl RepoView {
             if matches!(ev, InputEvent::Cancel) {
                 this.cancel_edit(window, cx);
             }
+        }));
+        subs.push(cx.subscribe_in(&find_input, window, |this, _, ev: &InputEvent, window, cx| match ev {
+            InputEvent::Changed => this.find_query_changed(cx),
+            InputEvent::Submit | InputEvent::Down => this.find_step(1, cx),
+            InputEvent::SubmitPrev | InputEvent::Up => this.find_step(-1, cx),
+            InputEvent::Cancel => this.close_find(window, cx),
         }));
         for input in [&summary, &description] {
             subs.push(cx.subscribe_in(input, window, |this, _, ev: &InputEvent, _w, cx| {
@@ -222,6 +233,8 @@ impl RepoView {
             clone_multi: Vec::new(),
             git_missing: git::locate_git().is_none(),
             password_input,
+            find_input,
+            find: FindState::default(),
             picker: None,
             amend: false,
             prompt: None,
@@ -612,6 +625,7 @@ impl RepoView {
                 self.load_detail(h, window, cx);
             }
         }
+        self.refresh_find(true);
         cx.notify();
     }
 
@@ -657,6 +671,7 @@ impl RepoView {
         if hash != WIP {
             self.load_detail(hash, window, cx);
         }
+        self.refresh_find(true);
         cx.notify();
     }
 
@@ -673,6 +688,7 @@ impl RepoView {
                 Ok(d) => this.detail = Some(d),
                 Err(e) => this.show_toast(e.to_string(), true, cx),
             }
+            this.refresh_find(true);
             cx.notify();
         });
     }
@@ -686,6 +702,7 @@ impl RepoView {
             error: None,
             scroll: UniformListScrollHandle::new(),
         });
+        self.refresh_find(true);
         cx.notify();
         let t = target.clone();
         self.spawn_bg(window, cx, move || git::load_diff(&root, &t), move |this, res, _w, cx| {
@@ -696,6 +713,7 @@ impl RepoView {
                         Ok(lines) => d.lines = Arc::new(lines),
                         Err(e) => d.error = Some(e.to_string()),
                     }
+                    this.refresh_find(true);
                     cx.notify();
                 }
             }
@@ -704,7 +722,156 @@ impl RepoView {
 
     pub fn close_diff(&mut self, cx: &mut Context<Self>) {
         self.diff = None;
+        self.refresh_find(true);
         cx.notify();
+    }
+
+    // ───────────── find on screen ─────────────
+
+    pub fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.snap.is_none() {
+            return;
+        }
+        self.menu = None;
+        self.find.open = true;
+        self.find.query = self.find_input.read(cx).text().to_string();
+        self.find_input.update(cx, |i, cx| i.select_all_text(window, cx));
+        let h = self.find_input.focus_handle(cx);
+        window.focus(&h, cx);
+        self.refresh_find(true);
+        self.scroll_to_find_match();
+        cx.notify();
+    }
+
+    pub fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.find.open {
+            return;
+        }
+        self.find.open = false;
+        self.find.matches.clear();
+        self.find.active = 0;
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    pub fn toggle_find_case(&mut self, cx: &mut Context<Self>) {
+        self.find.case_sensitive = !self.find.case_sensitive;
+        self.refresh_find(false);
+        self.scroll_to_find_match();
+        cx.notify();
+    }
+
+    pub fn find_query_changed(&mut self, cx: &mut Context<Self>) {
+        self.find.query = self.find_input.read(cx).text().to_string();
+        if self.find.open {
+            self.refresh_find(false);
+            self.scroll_to_find_match();
+            cx.notify();
+        }
+    }
+
+    pub fn find_step(&mut self, delta: isize, cx: &mut Context<Self>) {
+        if !self.find.open || self.find.query.is_empty() {
+            return;
+        }
+        if self.find.step(delta).is_some() {
+            self.scroll_to_find_match();
+            cx.notify();
+        }
+    }
+
+    pub fn refresh_find(&mut self, preserve_current: bool) {
+        if !self.find.open {
+            return;
+        }
+        self.find.refresh(
+            self.snap.as_deref(),
+            self.selected.as_deref(),
+            self.detail.as_ref(),
+            self.diff.as_ref(),
+            self.resolver.as_ref(),
+            self.sidebar_hidden,
+            self.detail_hidden,
+            preserve_current,
+        );
+    }
+
+    fn scroll_to_find_match(&mut self) {
+        let Some(target) = self.find.current().map(|m| m.target.clone()) else {
+            return;
+        };
+        match target {
+            MatchTarget::DiffLine(i) => {
+                if let Some(d) = &self.diff {
+                    d.scroll.scroll_to_item(i, ScrollStrategy::Center);
+                }
+            }
+            MatchTarget::CommitRef { row, .. }
+            | MatchTarget::CommitSubject(row)
+            | MatchTarget::CommitAuthor(row)
+            | MatchTarget::CommitDate(row)
+            | MatchTarget::CommitSha(row) => {
+                self.list.scroll_to_item(row, ScrollStrategy::Center);
+            }
+            MatchTarget::ResolverText { seg, .. }
+            | MatchTarget::ResolverOurs { seg, .. }
+            | MatchTarget::ResolverTheirs { seg, .. }
+            | MatchTarget::ResolverResult { seg, .. } => {
+                self.resolver_scroll.scroll_to_item(seg);
+            }
+            MatchTarget::DetailFile(i) => {
+                self.files_scroll.scroll_to_item(i);
+            }
+            MatchTarget::WipConflicted(i) | MatchTarget::WipUnstaged(i) | MatchTarget::WipStaged(i) => {
+                let Some(snap) = &self.snap else { return };
+                let cf_len = snap.status.iter().filter(|f| f.conflicted()).count();
+                let un_len = snap.status.iter().filter(|f| f.unstaged() && !f.conflicted()).count();
+                let child_ix = match target {
+                    MatchTarget::WipConflicted(_) => 1 + i,
+                    MatchTarget::WipUnstaged(_) => (if cf_len > 0 { 1 + cf_len } else { 0 }) + 1 + i,
+                    MatchTarget::WipStaged(_) => (if cf_len > 0 { 1 + cf_len } else { 0 }) + 1 + un_len + 1 + i,
+                    _ => unreachable!(),
+                };
+                self.wip_scroll.scroll_to_item(child_ix);
+            }
+            MatchTarget::LocalBranch(i) => {
+                self.collapsed.remove("sec-local");
+                self.sidebar_scroll.scroll_to_item(1 + i);
+            }
+            MatchTarget::RemoteBranch(i) => {
+                let Some(snap) = &self.snap else { return };
+                self.collapsed.remove("sec-remote");
+                let before = 1 + if self.collapsed.contains("sec-local") { 0 } else { snap.local.len() };
+                self.sidebar_scroll.scroll_to_item(before + 1 + i);
+            }
+            MatchTarget::Tag(i) => {
+                let Some(snap) = &self.snap else { return };
+                self.collapsed.remove("sec-tags");
+                let before = 1
+                    + if self.collapsed.contains("sec-local") { 0 } else { snap.local.len() }
+                    + 1
+                    + if self.collapsed.contains("sec-remote") { 0 } else { snap.remote.len() };
+                self.sidebar_scroll.scroll_to_item(before + 1 + i);
+            }
+            MatchTarget::Stash(i) => {
+                let Some(snap) = &self.snap else { return };
+                self.collapsed.remove("sec-stash");
+                let before = 1
+                    + if self.collapsed.contains("sec-local") { 0 } else { snap.local.len() }
+                    + 1
+                    + if self.collapsed.contains("sec-remote") { 0 } else { snap.remote.len() }
+                    + 1
+                    + if self.collapsed.contains("sec-tags") { 0 } else { snap.tags.len() };
+                self.sidebar_scroll.scroll_to_item(before + 1 + i);
+            }
+            MatchTarget::DiffHeader
+            | MatchTarget::ResolverHeader
+            | MatchTarget::DetailSubject
+            | MatchTarget::DetailBody
+            | MatchTarget::DetailAuthor
+            | MatchTarget::DetailSha
+            | MatchTarget::DetailParent(_) => {}
+        }
     }
 
     pub fn commit_files(&self) -> &[ChangedFile] {
@@ -1003,13 +1170,17 @@ impl RepoView {
         } else if self.menu.is_some() {
             self.menu = None;
             cx.notify();
+        } else if self.find.open {
+            self.close_find(window, cx);
         } else if self.resolver.as_ref().is_some_and(|r| r.editing.is_some()) {
             self.cancel_edit(window, cx);
         } else if self.resolver.is_some() {
             self.resolver = None;
+            self.refresh_find(true);
             cx.notify();
         } else if self.diff.is_some() {
             self.diff = None;
+            self.refresh_find(true);
             cx.notify();
         }
     }
@@ -1035,6 +1206,7 @@ impl RepoView {
             binary: false,
             missing: false,
         });
+        self.refresh_find(true);
         cx.notify();
         let p = path.clone();
         self.spawn_bg(window, cx, move || git::read_file(&root, &p), move |this, res, _w, cx| {
@@ -1047,6 +1219,7 @@ impl RepoView {
                 },
                 Err(_) => r.missing = true,
             }
+            this.refresh_find(true);
             cx.notify();
         });
     }
@@ -1058,6 +1231,7 @@ impl RepoView {
             }
             r.editing = None;
         }
+        self.refresh_find(true);
         cx.notify();
     }
 
@@ -1077,6 +1251,7 @@ impl RepoView {
         self.edit_input.update(cx, |i, cx| i.set_text(&shown, window, cx));
         let h = self.edit_input.focus_handle(cx);
         window.focus(&h, cx);
+        self.refresh_find(true);
         cx.notify();
     }
 
@@ -1090,6 +1265,7 @@ impl RepoView {
             }
         }
         window.focus(&self.focus, cx);
+        self.refresh_find(true);
         cx.notify();
     }
 
@@ -1098,6 +1274,7 @@ impl RepoView {
             r.editing = None;
         }
         window.focus(&self.focus, cx);
+        self.refresh_find(true);
         cx.notify();
     }
 
@@ -1107,6 +1284,7 @@ impl RepoView {
             Some(content) => {
                 let op = Op::WriteResolved { path: r.path.clone(), content };
                 self.resolver = None;
+                self.refresh_find(true);
                 self.exec_op(op, window, cx);
             }
             None => self.show_toast("Resolve every conflict before saving".into(), true, cx),
@@ -1115,6 +1293,7 @@ impl RepoView {
 
     pub fn resolver_op(&mut self, op: Op, window: &mut Window, cx: &mut Context<Self>) {
         self.resolver = None;
+        self.refresh_find(true);
         self.exec_op(op, window, cx);
     }
 
@@ -1222,6 +1401,11 @@ pub fn init_actions(cx: &mut App) {
         KeyBinding::new(modk!("r"), Refresh, None),
         KeyBinding::new(modk!("b"), ToggleSidebar, None),
         KeyBinding::new(modk!("shift-b"), ToggleDetail, None),
+        KeyBinding::new(modk!("f"), Find, None),
+        KeyBinding::new(modk!("g"), FindNext, None),
+        KeyBinding::new(modk!("shift-g"), FindPrev, None),
+        KeyBinding::new("f3", FindNext, None),
+        KeyBinding::new("shift-f3", FindPrev, None),
         KeyBinding::new(modk!("enter"), DoCommit, None),
         KeyBinding::new("enter", DialogOk, Some("Root")),
         KeyBinding::new("escape", DialogCancel, Some("Root")),

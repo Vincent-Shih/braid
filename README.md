@@ -28,6 +28,7 @@
 - **Updates on your terms**: Braid tells you when a new version exists (never forced). Choose *Braid > Check for Updates…* to check any time; it downloads, verifies the checksum and signature, and restarts only when you agree. Homebrew and Linux package installs are shown the right command instead. To stop the start-up check, create an empty file named `no_update_check` in Braid's config folder (`~/.config/braid`, or `%APPDATA%\braid` on Windows).
 - **Many repositories, one window**: local and remote repositories side by side in tabs. Your tabs are restored on the next start.
 - **Diffs that are never cut off**: long lines scroll horizontally, and every scrollable area has a scrollbar.
+- **Find any text on screen** (`Ctrl/⌘ + F`): search and highlight matches across the commit graph, diff viewer, conflict resolver, commit details, changed files and sidebar, with case-sensitive toggle (`Aa`), match counter and instant jump between results.
 - **Collapsible panels**, native menus, full IME support for CJK input, and a dark theme.
 - **Small and quick**: a single native binary of about 12 MB, drawn on the GPU, around 120 MB of memory for a typical repository.
 - **Uses the Git you already have**: Braid runs your installed `git`, so hooks, config and behaviour match your terminal.
@@ -159,6 +160,8 @@ Braid trusts a host the first time you connect (`StrictHostKeyChecking=accept-ne
 | `Mod + T` / `Mod + W` | New tab / close tab |
 | `Ctrl + Tab` / `Ctrl + Shift + Tab` | Next / previous tab |
 | `Mod + R` | Refresh |
+| `Mod + F` | Find text on screen |
+| `Mod + G` / `Mod + Shift + G` (or `F3` / `Shift + F3`) | Next / previous find match |
 | `Mod + B` | Show or hide the left panel |
 | `Mod + Shift + B` | Show or hide the details panel on the right |
 | `Mod + Enter` | Commit (or open the current folder in the SSH browser / clone selected repositories) |

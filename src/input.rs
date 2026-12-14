@@ -14,11 +14,12 @@ use crate::theme;
 
 actions!(
     text_input,
-    [Backspace, Delete, Left, Right, Up, Down, SelectLeft, SelectRight, SelectAll, Home, End, Paste, Cut, Copy, Submit, Cancel]
+    [Backspace, Delete, Left, Right, Up, Down, SelectLeft, SelectRight, SelectAll, Home, End, Paste, Cut, Copy, Submit, SubmitPrev, Cancel]
 );
 
 pub enum InputEvent {
     Submit,
+    SubmitPrev,
     Cancel,
     Changed,
     /// Single-line inputs only: lets a list below the field be navigated.
@@ -47,6 +48,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-a", Home, c),
         KeyBinding::new("ctrl-e", End, c),
         KeyBinding::new("enter", Submit, c),
+        KeyBinding::new("shift-enter", SubmitPrev, c),
         KeyBinding::new("escape", Cancel, c),
     ]);
 }
@@ -116,6 +118,13 @@ impl TextInput {
 
     pub fn is_empty(&self) -> bool {
         self.content.is_empty()
+    }
+
+    pub fn select_all_text(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.selected_range = 0..self.content.len();
+        self.selection_reversed = false;
+        window.notify_text_selection_changed(&self.focus_handle);
+        cx.notify();
     }
 
     pub fn set_text(&mut self, text: &str, window: &Window, cx: &mut Context<Self>) {
@@ -251,6 +260,14 @@ impl TextInput {
             self.replace_text_in_range(None, "\n", window, cx);
         } else {
             cx.emit(InputEvent::Submit);
+        }
+    }
+
+    fn submit_prev(&mut self, _: &SubmitPrev, window: &mut Window, cx: &mut Context<Self>) {
+        if self.multiline {
+            self.replace_text_in_range(None, "\n", window, cx);
+        } else {
+            cx.emit(InputEvent::SubmitPrev);
         }
     }
 
@@ -757,6 +774,7 @@ impl Render for TextInput {
             .on_action(cx.listener(Self::cut))
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(Self::submit))
+            .on_action(cx.listener(Self::submit_prev))
             .on_action(cx.listener(Self::cancel))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))

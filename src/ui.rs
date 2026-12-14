@@ -8,6 +8,7 @@ use gpui::*;
 use crate::app::*;
 use crate::git::{self, DiffTarget, FileStatus, LineKind, Op, RefKind, RefLabel, WIP};
 use crate::conflict::{self, Choice, Segment};
+use crate::find::{self, FindState, MatchTarget};
 use crate::graph::{GraphRow, SegKind};
 use crate::scrollbar::{hscrollbar, scrollbar, with_scrollbar};
 use crate::theme;
@@ -148,6 +149,42 @@ fn status_badge(c: char) -> Div {
         .child(c.to_string())
 }
 
+fn highlight_style(active: bool) -> HighlightStyle {
+    if active {
+        HighlightStyle {
+            background_color: Some(rgb(0xf0a830).into()),
+            color: Some(rgb(0x16181d).into()),
+            font_weight: Some(FontWeight::SEMIBOLD),
+            ..Default::default()
+        }
+    } else {
+        HighlightStyle {
+            background_color: Some(rgba(0xe3b34144).into()),
+            ..Default::default()
+        }
+    }
+}
+
+fn hl_ranges_text(text: String, ranges: Vec<Range<usize>>, active_occ: Option<usize>) -> AnyElement {
+    if ranges.is_empty() {
+        return text.into_any_element();
+    }
+    let runs: Vec<(Range<usize>, HighlightStyle)> = ranges
+        .into_iter()
+        .enumerate()
+        .map(|(i, r)| (r, highlight_style(active_occ == Some(i))))
+        .collect();
+    StyledText::new(text).with_highlights(runs).into_any_element()
+}
+
+fn hl_text(text: String, find: &FindState, target: &MatchTarget) -> AnyElement {
+    if !find.is_active() {
+        return text.into_any_element();
+    }
+    let ranges = find::find_ranges(&text, &find.query, find.case_sensitive);
+    hl_ranges_text(text, ranges, find.active_occurrence_for(target))
+}
+
 fn split_path(p: &str) -> (String, String) {
     match p.rfind('/') {
         Some(i) => (p[..=i].to_string(), p[i + 1..].to_string()),
@@ -155,16 +192,52 @@ fn split_path(p: &str) -> (String, String) {
     }
 }
 
-fn path_label(p: &str) -> Div {
+fn path_label(p: &str, find: &FindState, target: &MatchTarget) -> Div {
     let (dir, file) = split_path(p);
+    let (file_el, dir_el) = if !find.is_active() {
+        (file.into_any_element(), dir.into_any_element())
+    } else {
+        let dir_len = dir.len();
+        let active_occ = find.active_occurrence_for(target);
+        let ranges = find::find_ranges(p, &find.query, find.case_sensitive);
+        let mut dir_runs: Vec<(Range<usize>, HighlightStyle)> = Vec::new();
+        let mut file_runs: Vec<(Range<usize>, HighlightStyle)> = Vec::new();
+        for (i, r) in ranges.into_iter().enumerate() {
+            let st = highlight_style(active_occ == Some(i));
+            if r.start < dir_len {
+                let end = r.end.min(dir_len);
+                if r.start < end {
+                    dir_runs.push((r.start..end, st));
+                }
+            }
+            if r.end > dir_len {
+                let start = r.start.saturating_sub(dir_len);
+                let end = r.end - dir_len;
+                if start < end {
+                    file_runs.push((start..end, st));
+                }
+            }
+        }
+        let fe = if file_runs.is_empty() {
+            file.into_any_element()
+        } else {
+            StyledText::new(file).with_highlights(file_runs).into_any_element()
+        };
+        let de = if dir_runs.is_empty() {
+            dir.into_any_element()
+        } else {
+            StyledText::new(dir).with_highlights(dir_runs).into_any_element()
+        };
+        (fe, de)
+    };
     div()
         .flex_1()
         .min_w_0()
         .flex()
         .overflow_hidden()
         .whitespace_nowrap()
-        .child(div().flex_none().child(file))
-        .child(div().min_w_0().truncate().ml_2().text_color(theme::faint()).text_size(px(11.)).child(dir))
+        .child(div().flex_none().child(file_el))
+        .child(div().min_w_0().truncate().ml_2().text_color(theme::faint()).text_size(px(11.)).child(dir_el))
 }
 
 fn section_title(text: impl Into<SharedString>) -> Div {
@@ -188,8 +261,13 @@ fn conflict_desc(xy: (char, char)) -> &'static str {
     }
 }
 
-fn mono_row(line: &str, bg: Option<Rgba>) -> Div {
+fn mono_row(line: &str, bg: Option<Rgba>, find: &FindState, target: &MatchTarget) -> Div {
     let t = line.trim_end_matches(['\n', '\r']);
+    let content = if t.is_empty() {
+        " ".into_any_element()
+    } else {
+        hl_text(t.to_string(), find, target)
+    };
     div()
         .px_2()
         .h(px(18.))
@@ -198,27 +276,28 @@ fn mono_row(line: &str, bg: Option<Rgba>) -> Div {
         .text_size(px(12.))
         .whitespace_nowrap()
         .when_some(bg, |d, c| d.bg(c))
-        .child(if t.is_empty() { " ".to_string() } else { t.to_string() })
+        .child(content)
 }
 
 /// Unchanged text around conflicts, collapsed to a few lines of context.
-fn context_block(lines: &[String], first: bool, last: bool) -> Div {
-    const CTX: usize = 3;
+fn context_block(lines: &[String], seg_ix: usize, first: bool, last: bool, find: &FindState) -> Div {
+    const CTX: usize = find::CONTEXT_EDGE;
     let n = lines.len();
     let mut block = div().flex().flex_col().rounded_md().py_1().bg(theme::panel_alt()).text_color(theme::dim());
     let dots = |hidden: usize| {
         div().px_2().h(px(18.)).text_size(px(11.)).text_color(theme::faint()).child(format!("⋯ {hidden} unchanged line{} ⋯", if hidden == 1 { "" } else { "s" }))
     };
+    let row = |li: usize| mono_row(&lines[li], None, find, &MatchTarget::ResolverText { seg: seg_ix, line: li });
     if n <= CTX * 2 + 2 {
-        return block.children(lines.iter().map(|l| mono_row(l, None)));
+        return block.children((0..n).map(row));
     }
     if !first {
-        block = block.children(lines[..CTX].iter().map(|l| mono_row(l, None)));
+        block = block.children((0..CTX).map(row));
     }
     let hidden = n - if first { 0 } else { CTX } - if last { 0 } else { CTX };
     block = block.child(dots(hidden));
     if !last {
-        block = block.children(lines[n - CTX..].iter().map(|l| mono_row(l, None)));
+        block = block.children((n - CTX..n).map(row));
     }
     block
 }
@@ -302,7 +381,7 @@ fn graph_cell(row: GraphRow, lanes: usize, head: bool, wip: bool) -> impl IntoEl
     )
 }
 
-fn ref_badge(label: &RefLabel, lane_color: Rgba, also_on: Option<String>) -> Div {
+fn ref_badge(label: &RefLabel, lane_color: Rgba, also_on: Option<&str>, find: &FindState, target: &MatchTarget) -> Div {
     let base = div()
         .flex_none()
         .px(px(6.))
@@ -314,18 +393,12 @@ fn ref_badge(label: &RefLabel, lane_color: Rgba, also_on: Option<String>) -> Div
         .whitespace_nowrap();
     // Glass look: solid coloured outline, same colour at low opacity as the fill, bright text.
     let glass = |b: Div, c: Rgba, fill: f32, line: f32| b.bg(with_alpha(c, fill)).border_1().border_color(with_alpha(c, line)).text_color(c);
+    let content = hl_text(find::ref_badge_text(label, also_on), find, target);
     match label.kind {
-        RefKind::Local => {
-            let b = glass(base, lane_color, 0.24, 1.0).font_weight(FontWeight::SEMIBOLD);
-            let text = if label.is_head { format!("● {}", label.name) } else { label.name.clone() };
-            b.child(match also_on {
-                Some(remote) => format!("{text}  ·  {remote}"),
-                None => text,
-            })
-        }
-        RefKind::Remote => glass(base, lane_color, 0.08, 0.55).child(label.name.clone()),
-        RefKind::Tag => glass(base, theme::yellow(), 0.14, 0.9).child(format!("◆ {}", label.name)),
-        RefKind::Detached => glass(base, theme::red(), 0.24, 1.0).font_weight(FontWeight::BOLD).child("● HEAD"),
+        RefKind::Local => glass(base, lane_color, 0.24, 1.0).font_weight(FontWeight::SEMIBOLD).child(content),
+        RefKind::Remote => glass(base, lane_color, 0.08, 0.55).child(content),
+        RefKind::Tag => glass(base, theme::yellow(), 0.14, 0.9).child(content),
+        RefKind::Detached => glass(base, theme::red(), 0.24, 1.0).font_weight(FontWeight::BOLD).child(content),
     }
 }
 
@@ -345,12 +418,17 @@ impl Render for RepoView {
             .on_action(cx.listener(|this, _: &Refresh, w, cx| this.reload(w, cx)))
             .on_action(cx.listener(|this, _: &ToggleDetail, _, cx| {
                 this.detail_hidden = !this.detail_hidden;
+                this.refresh_find(true);
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| {
                 this.sidebar_hidden = !this.sidebar_hidden;
+                this.refresh_find(true);
                 cx.notify();
             }))
+            .on_action(cx.listener(|this, _: &Find, w, cx| this.open_find(w, cx)))
+            .on_action(cx.listener(|this, _: &FindNext, _, cx| this.find_step(1, cx)))
+            .on_action(cx.listener(|this, _: &FindPrev, _, cx| this.find_step(-1, cx)))
             .on_action(cx.listener(|this, _: &DoCommit, w, cx| {
                 if this.picker.is_some() {
                     this.picker_open_here(w, cx)
@@ -369,6 +447,7 @@ impl Render for RepoView {
             .font_family(".SystemUIFont")
             .child(self.toolbar(cx))
             .children(self.state_banner(cx))
+            .children(self.find_bar(cx))
             .child(div().flex_1().min_h_0().flex().child(body))
             .child(self.status_bar())
             .children(self.menu_overlay(viewport, cx))
@@ -434,6 +513,7 @@ impl RepoView {
             .when(has, |d| {
                 d.child(panel_toggle("tb-sidebar", true, !self.sidebar_hidden).on_click(cx.listener(|this, _, _, cx| {
                     this.sidebar_hidden = !this.sidebar_hidden;
+                    this.refresh_find(true);
                     cx.notify();
                 })))
             })
@@ -463,11 +543,139 @@ impl RepoView {
                     .child(button("tb-stash", "Stash").on_click(cx.listener(|this, _, w, cx| this.stash_quick(w, cx))))
                     .child(button("tb-pop", "Pop").on_click(cx.listener(|this, _, w, cx| this.pop_stash(w, cx))))
                     .child(button("tb-refresh", "Refresh").on_click(cx.listener(|this, _, w, cx| this.reload(w, cx))))
+                    .child(
+                        button("tb-find", "⌕ Find")
+                            .when(self.find.open, |d| d.border_color(theme::accent()).text_color(theme::accent()))
+                            .on_click(cx.listener(|this, _, w, cx| {
+                                if this.find.open {
+                                    this.close_find(w, cx);
+                                } else {
+                                    this.open_find(w, cx);
+                                }
+                            })),
+                    )
                     .child(panel_toggle("tb-detail", false, !self.detail_hidden).on_click(cx.listener(|this, _, _, cx| {
                         this.detail_hidden = !this.detail_hidden;
+                        this.refresh_find(true);
                         cx.notify();
                     })))
             })
+    }
+
+    fn find_bar(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        if !self.find.open || self.snap.is_none() {
+            return None;
+        }
+        let has_query = !self.find.query.is_empty();
+        let total = self.find.matches.len();
+        let count_text = if !has_query {
+            String::new()
+        } else if total == 0 {
+            "No matches".to_string()
+        } else {
+            format!("{} / {total}", self.find.active + 1)
+        };
+        let area = self.find.current().map(|m| m.target.area_label());
+        let can_step = total > 0;
+        let nav_btn = |id: &'static str, label: &'static str| {
+            div()
+                .id(id)
+                .flex_none()
+                .w(px(26.))
+                .h(px(26.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_md()
+                .border_1()
+                .border_color(theme::border())
+                .bg(theme::panel_alt())
+                .text_size(px(12.))
+                .when(can_step, |d| d.cursor_pointer().text_color(theme::text()).hover(|s| s.bg(theme::hover())))
+                .when(!can_step, |d| d.text_color(theme::faint()))
+                .child(label)
+        };
+
+        Some(
+            div()
+                .flex_none()
+                .h(px(38.))
+                .flex()
+                .items_center()
+                .gap_2()
+                .px_3()
+                .bg(theme::panel())
+                .border_b_1()
+                .border_color(theme::border())
+                .child(div().flex_none().text_size(px(12.)).text_color(theme::dim()).child("⌕"))
+                .child(div().w(px(320.)).max_w(px(380.)).child(self.find_input.clone()))
+                .child(
+                    div()
+                        .id("find-case")
+                        .flex_none()
+                        .h(px(26.))
+                        .px_2()
+                        .flex()
+                        .items_center()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .border_1()
+                        .border_color(if self.find.case_sensitive { theme::accent() } else { theme::border() })
+                        .bg(if self.find.case_sensitive { with_alpha(theme::accent(), 0.2) } else { theme::panel_alt() })
+                        .text_size(px(11.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(if self.find.case_sensitive { theme::accent() } else { theme::dim() })
+                        .hover(|s| s.bg(theme::hover()))
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_find_case(cx)))
+                        .child("Aa"),
+                )
+                .when(!count_text.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .flex_none()
+                            .text_size(px(12.))
+                            .text_color(if total == 0 { theme::red() } else { theme::dim() })
+                            .child(count_text),
+                    )
+                })
+                .when_some(area, |d, a| {
+                    d.child(
+                        div()
+                            .flex_none()
+                            .px_2()
+                            .h(px(18.))
+                            .flex()
+                            .items_center()
+                            .rounded_md()
+                            .bg(theme::panel_alt())
+                            .border_1()
+                            .border_color(theme::border())
+                            .text_size(px(11.))
+                            .text_color(theme::dim())
+                            .child(a),
+                    )
+                })
+                .child(nav_btn("find-prev", "↑").when(can_step, |d| d.on_click(cx.listener(|this, _, _, cx| this.find_step(-1, cx)))))
+                .child(nav_btn("find-next", "↓").when(can_step, |d| d.on_click(cx.listener(|this, _, _, cx| this.find_step(1, cx)))))
+                .child(div().flex_1())
+                .child(div().flex_none().text_size(px(11.)).text_color(theme::faint()).child("Enter next  ·  Shift+Enter prev  ·  Esc close"))
+                .child(
+                    div()
+                        .id("find-close")
+                        .flex_none()
+                        .w(px(24.))
+                        .h(px(24.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .text_color(theme::dim())
+                        .hover(|s| s.bg(theme::hover()).text_color(theme::text()))
+                        .on_click(cx.listener(|this, _, w, cx| this.close_find(w, cx)))
+                        .child("×"),
+                ),
+        )
     }
 
     fn state_banner(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
@@ -611,7 +819,7 @@ impl RepoView {
                             this.open_menu(e.position, items, cx);
                         }))
                         .child(div().flex_none().w(px(12.)).text_size(px(10.)).child(if b.is_head { "●" } else { "○" }))
-                        .child(div().flex_1().min_w_0().truncate().child(name))
+                        .child(div().flex_1().min_w_0().truncate().child(hl_text(name, &self.find, &MatchTarget::LocalBranch(i))))
                         .when(b.ahead > 0, |d| d.child(div().text_size(px(11.)).text_color(theme::green()).child(format!("↑{}", b.ahead))))
                         .when(b.behind > 0, |d| d.child(div().text_size(px(11.)).text_color(theme::yellow()).child(format!("↓{}", b.behind)))),
                 );
@@ -638,7 +846,7 @@ impl RepoView {
                             this.open_menu(e.position, items, cx);
                         }))
                         .child(div().flex_none().w(px(12.)).text_size(px(10.)).text_color(theme::faint()).child("☁"))
-                        .child(div().flex_1().min_w_0().truncate().child(name)),
+                        .child(div().flex_1().min_w_0().truncate().child(hl_text(name, &self.find, &MatchTarget::RemoteBranch(i)))),
                 );
             }
         }
@@ -664,7 +872,7 @@ impl RepoView {
                             this.open_menu(e.position, items, cx);
                         }))
                         .child(div().flex_none().w(px(12.)).text_size(px(10.)).text_color(theme::yellow()).child("◆"))
-                        .child(div().flex_1().min_w_0().truncate().child(name)),
+                        .child(div().flex_1().min_w_0().truncate().child(hl_text(name, &self.find, &MatchTarget::Tag(i)))),
                 );
             }
         }
@@ -687,7 +895,7 @@ impl RepoView {
                             this.open_menu(e.position, items, cx);
                         }))
                         .child(div().flex_none().w(px(12.)).text_size(px(10.)).text_color(theme::purple()).child("▣"))
-                        .child(div().flex_1().min_w_0().truncate().child(s.message.clone())),
+                        .child(div().flex_1().min_w_0().truncate().child(hl_text(s.message.clone(), &self.find, &MatchTarget::Stash(i)))),
                 );
             }
         }
@@ -766,30 +974,7 @@ impl RepoView {
         let hash2 = c.hash.clone();
         let lane_color = theme::lane(row.color);
         // Show "main · origin" as one badge when a local branch and its remote copy sit together.
-        let badges: Vec<(RefLabel, Option<String>)> = c
-            .refs
-            .iter()
-            .filter(|r| {
-                !(r.kind == RefKind::Remote
-                    && c.refs.iter().any(|l| {
-                        l.kind == RefKind::Local && r.name.split_once('/').is_some_and(|(_, b)| b == l.name)
-                    }))
-            })
-            .map(|r| {
-                let also = (r.kind == RefKind::Local)
-                    .then(|| {
-                        c.refs.iter().find_map(|x| {
-                            (x.kind == RefKind::Remote)
-                                .then(|| x.name.split_once('/'))
-                                .flatten()
-                                .filter(|(_, b)| *b == r.name)
-                                .map(|(remote, _)| remote.to_string())
-                        })
-                    })
-                    .flatten();
-                (r.clone(), also)
-            })
-            .collect();
+        let badges = find::commit_badges(c);
         let extra = badges.len().saturating_sub(4);
 
         div()
@@ -818,7 +1003,9 @@ impl RepoView {
                     .items_center()
                     .gap_2()
                     .overflow_hidden()
-                    .children(badges.into_iter().take(4).map(|(r, also)| ref_badge(&r, lane_color, also)))
+                    .children(badges.into_iter().take(4).enumerate().map(|(bi, (r, also))| {
+                        ref_badge(&r, lane_color, also.as_deref(), &self.find, &MatchTarget::CommitRef { row: ix, badge: bi })
+                    }))
                     .when(extra > 0, |d| d.child(div().flex_none().text_size(px(11.)).text_color(theme::faint()).child(format!("+{extra}"))))
                     .child(
                         div()
@@ -827,11 +1014,11 @@ impl RepoView {
                             .truncate()
                             .when(wip, |d| d.text_color(theme::dim()).italic())
                             .when(c.parents.len() > 1, |d| d.text_color(theme::dim()))
-                            .child(c.subject.clone()),
+                            .child(hl_text(c.subject.clone(), &self.find, &MatchTarget::CommitSubject(ix))),
                     ),
             )
-            .child(div().flex_none().w(px(130.)).truncate().text_color(theme::dim()).child(c.author.clone()))
-            .child(div().flex_none().w(px(116.)).text_color(theme::dim()).text_size(px(12.)).child(c.date.clone()))
+            .child(div().flex_none().w(px(130.)).truncate().text_color(theme::dim()).child(hl_text(c.author.clone(), &self.find, &MatchTarget::CommitAuthor(ix))))
+            .child(div().flex_none().w(px(116.)).text_color(theme::dim()).text_size(px(12.)).child(hl_text(c.date.clone(), &self.find, &MatchTarget::CommitDate(ix))))
             .child(
                 div()
                     .flex_none()
@@ -839,7 +1026,11 @@ impl RepoView {
                     .font_family(MONO)
                     .text_size(px(11.))
                     .text_color(theme::faint())
-                    .child(if wip { String::new() } else { c.short().to_string() }),
+                    .child(if wip {
+                        "".into_any_element()
+                    } else {
+                        hl_text(c.short().to_string(), &self.find, &MatchTarget::CommitSha(ix))
+                    }),
             )
     }
 
@@ -868,7 +1059,7 @@ impl RepoView {
             .border_b_1()
             .border_color(theme::border())
             .child(button("diff-back", "← Back to graph").on_click(cx.listener(|this, _, _, cx| this.close_diff(cx))))
-            .child(div().font_family(MONO).text_size(px(12.)).child(title))
+            .child(div().font_family(MONO).text_size(px(12.)).child(hl_text(title, &self.find, &MatchTarget::DiffHeader)))
             .when(!kind.is_empty(), |d| d.child(div().px_2().rounded_md().bg(theme::panel_alt()).text_size(px(11.)).text_color(theme::dim()).child(kind)))
             .child(div().flex_1())
             .child(div().text_color(theme::green()).child(format!("+{adds}")))
@@ -882,6 +1073,16 @@ impl RepoView {
             div().p_4().text_color(theme::dim()).child("No textual changes (empty or binary file).").into_any_element()
         } else {
             let lines = d.lines.clone();
+            let diff_find = self.find.is_active().then(|| {
+                let active_line = match self.find.current() {
+                    Some(m) => match m.target {
+                        MatchTarget::DiffLine(li) => Some((li, m.occurrence)),
+                        _ => None,
+                    },
+                    None => None,
+                };
+                (self.find.query.clone(), self.find.case_sensitive, active_line)
+            });
             // Widest line (CJK counts double) decides the scrollable width.
             let longest = lines
                 .iter()
@@ -909,6 +1110,14 @@ impl RepoView {
                                 .text_color(theme::faint())
                                 .child(n.map(|n| n.to_string()).unwrap_or_default())
                         };
+                        let line_el = match &diff_find {
+                            Some((q, cs, active)) => {
+                                let ranges = find::find_ranges(&l.text, q, *cs);
+                                let active_occ = active.filter(|(li, _)| *li == i).map(|(_, o)| o);
+                                hl_ranges_text(l.text.clone(), ranges, active_occ)
+                            }
+                            None => l.text.clone().into_any_element(),
+                        };
                         div()
                             .id(("dl", i))
                             .flex()
@@ -920,7 +1129,7 @@ impl RepoView {
                             .child(num(l.old_no))
                             .child(num(l.new_no))
                             .child(div().flex_none().w(px(16.)).text_color(color).child(sign))
-                            .child(div().flex_none().pr_4().whitespace_nowrap().text_color(color).child(l.text.clone()))
+                            .child(div().flex_none().pr_4().whitespace_nowrap().text_color(color).child(line_el))
                     })
                     .collect::<Vec<_>>()
             })
@@ -961,18 +1170,15 @@ impl RepoView {
         let Some(c) = snap.commit(&sel) else { return div().into_any_element() };
         let body = self.detail.as_ref().filter(|d| d.hash == sel);
         let files = body.map(|d| d.files.clone()).unwrap_or_default();
-        let message = body.map(|d| d.body.clone()).unwrap_or_else(|| c.subject.clone());
-        let (subject, rest) = match message.split_once('\n') {
-            Some((s, r)) => (s.to_string(), r.trim().to_string()),
-            None => (message.clone(), String::new()),
-        };
-        let author = body.map(|d| format!("{} <{}>", d.author, d.email)).unwrap_or_else(|| c.author.clone());
+        let (subject, rest) = find::detail_message_parts(body, c);
+        let author_line = find::detail_author_line(body, c);
 
-        let mut list = div().flex().flex_col();
-        for (i, f) in files.iter().enumerate() {
-            let target = DiffTarget::Commit { hash: sel.clone(), path: f.path.clone() };
-            let active = self.diff.as_ref().is_some_and(|d| d.target == target);
-            list = list.child(
+        let file_rows: Vec<AnyElement> = files
+            .iter()
+            .enumerate()
+            .map(|(i, f)| {
+                let target = DiffTarget::Commit { hash: sel.clone(), path: f.path.clone() };
+                let active = self.diff.as_ref().is_some_and(|d| d.target == target);
                 div()
                     .id(("cf", i))
                     .flex()
@@ -985,9 +1191,10 @@ impl RepoView {
                     .hover(|s| s.bg(theme::hover()))
                     .on_click(cx.listener(move |this, _, w, cx| this.show_diff(target.clone(), w, cx)))
                     .child(status_badge(f.status))
-                    .child(path_label(&f.path)),
-            );
-        }
+                    .child(path_label(&f.path, &self.find, &MatchTarget::DetailFile(i)))
+                    .into_any_element()
+            })
+            .collect();
 
         let parents: Vec<AnyElement> = c
             .parents
@@ -995,6 +1202,7 @@ impl RepoView {
             .enumerate()
             .map(|(i, p)| {
                 let p2 = p.clone();
+                let short_p = p[..p.len().min(7)].to_string();
                 div()
                     .id(("parent", i))
                     .font_family(MONO)
@@ -1003,7 +1211,7 @@ impl RepoView {
                     .cursor_pointer()
                     .hover(|s| s.underline())
                     .on_click(cx.listener(move |this, _, w, cx| this.select(p2.clone(), true, w, cx)))
-                    .child(p[..p.len().min(7)].to_string())
+                    .child(hl_text(short_p, &self.find, &MatchTarget::DetailParent(i)))
                     .into_any_element()
             })
             .collect();
@@ -1021,9 +1229,9 @@ impl RepoView {
                     .gap_2()
                     .border_b_1()
                     .border_color(theme::border())
-                    .child(div().font_weight(FontWeight::SEMIBOLD).text_size(px(14.)).child(subject))
-                    .when(!rest.is_empty(), |d| d.child(div().text_color(theme::dim()).max_h(px(120.)).overflow_hidden().child(rest)))
-                    .child(div().text_size(px(12.)).text_color(theme::dim()).child(format!("{author}  ·  {}", c.date)))
+                    .child(div().font_weight(FontWeight::SEMIBOLD).text_size(px(14.)).child(hl_text(subject, &self.find, &MatchTarget::DetailSubject)))
+                    .when(!rest.is_empty(), |d| d.child(div().text_color(theme::dim()).max_h(px(120.)).overflow_hidden().child(hl_text(rest, &self.find, &MatchTarget::DetailBody))))
+                    .child(div().text_size(px(12.)).text_color(theme::dim()).child(hl_text(author_line, &self.find, &MatchTarget::DetailAuthor)))
                     .child(
                         div()
                             .flex()
@@ -1032,7 +1240,7 @@ impl RepoView {
                             .text_size(px(11.))
                             .text_color(theme::faint())
                             .child("commit")
-                            .child(div().font_family(MONO).child(c.short().to_string()))
+                            .child(div().font_family(MONO).child(hl_text(c.short().to_string(), &self.find, &MatchTarget::DetailSha)))
                             .when(!parents.is_empty(), |d| d.child("parent").children(parents)),
                     ),
             )
@@ -1055,16 +1263,17 @@ impl RepoView {
                     .size_full()
                     .track_scroll(&self.files_scroll)
                     .overflow_y_scroll()
-                    .child(if self.detail_loading && body.is_none() {
-                        div().px_3().text_color(theme::dim()).child("Loading…").into_any_element()
-                    } else {
-                        list.into_any_element()
-                    }),
+                    .flex()
+                    .flex_col()
+                    .when(self.detail_loading && body.is_none(), |d| {
+                        d.child(div().px_3().text_color(theme::dim()).child("Loading…"))
+                    })
+                    .when(!(self.detail_loading && body.is_none()), |d| d.children(file_rows)),
             ))
             .into_any_element()
     }
 
-    fn file_row(&self, id: (&'static str, usize), f: &FileStatus, staged: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn file_row(&self, id: (&'static str, usize), f: &FileStatus, staged: bool, find_target: MatchTarget, cx: &mut Context<Self>) -> Stateful<Div> {
         let target = if staged {
             DiffTarget::Staged { path: f.path.clone() }
         } else if f.untracked() {
@@ -1138,7 +1347,7 @@ impl RepoView {
                 this.show_diff(target.clone(), w, cx)
             }))
             .child(status_badge(letter))
-            .child(path_label(&path))
+            .child(path_label(&path, &self.find, &find_target))
             .child(actions)
     }
 
@@ -1177,11 +1386,12 @@ impl RepoView {
                 })
         };
 
-        let mut cf_list = div().flex().flex_col();
-        for (i, f) in conflicted.iter().enumerate() {
-            let path = f.path.clone();
-            let active = self.resolver.as_ref().is_some_and(|r| r.path == f.path);
-            cf_list = cf_list.child(
+        let cf_rows: Vec<AnyElement> = conflicted
+            .iter()
+            .enumerate()
+            .map(|(i, f)| {
+                let path = f.path.clone();
+                let active = self.resolver.as_ref().is_some_and(|r| r.path == f.path);
                 div()
                     .id(("cfl", i))
                     .flex()
@@ -1194,18 +1404,21 @@ impl RepoView {
                     .hover(|s| s.bg(theme::hover()))
                     .on_click(cx.listener(move |this, _, w, cx| this.open_resolver(path.clone(), w, cx)))
                     .child(status_badge('!'))
-                    .child(path_label(&f.path))
-                    .child(div().flex_none().text_size(px(11.)).text_color(theme::red()).child("Resolve →")),
-            );
-        }
-        let mut un_list = div().flex().flex_col();
-        for (i, f) in unstaged.iter().enumerate() {
-            un_list = un_list.child(self.file_row(("uf", i), f, false, cx));
-        }
-        let mut st_list = div().flex().flex_col();
-        for (i, f) in staged.iter().enumerate() {
-            st_list = st_list.child(self.file_row(("sf", i), f, true, cx));
-        }
+                    .child(path_label(&f.path, &self.find, &MatchTarget::WipConflicted(i)))
+                    .child(div().flex_none().text_size(px(11.)).text_color(theme::red()).child("Resolve →"))
+                    .into_any_element()
+            })
+            .collect();
+        let un_rows: Vec<AnyElement> = unstaged
+            .iter()
+            .enumerate()
+            .map(|(i, f)| self.file_row(("uf", i), f, false, MatchTarget::WipUnstaged(i), cx).into_any_element())
+            .collect();
+        let st_rows: Vec<AnyElement> = staged
+            .iter()
+            .enumerate()
+            .map(|(i, f)| self.file_row(("sf", i), f, true, MatchTarget::WipStaged(i), cx).into_any_element())
+            .collect();
 
         let can_commit = (!staged.is_empty() || self.amend)
             && (self.amend || !self.summary.read(cx).is_empty())
@@ -1290,12 +1503,12 @@ impl RepoView {
                     .flex_col()
                     .when(!conflicted.is_empty(), |d| {
                         d.child(group_header(format!("CONFLICTED FILES ({})", conflicted.len()), "", "conflict-hdr", Op::StageAll, false, cx))
-                            .child(cf_list)
+                            .children(cf_rows)
                     })
                     .child(group_header(format!("UNSTAGED FILES ({})", unstaged.len()), "Stage all", "stage-all", Op::StageAll, !unstaged.is_empty(), cx))
-                    .child(un_list)
+                    .children(un_rows)
                     .child(group_header(format!("STAGED FILES ({})", staged.len()), "Unstage all", "unstage-all", Op::UnstageAll, !staged.is_empty(), cx))
-                    .child(st_list),
+                    .children(st_rows),
             ))
             .child(form)
     }
@@ -1321,9 +1534,10 @@ impl RepoView {
             .border_color(theme::border())
             .child(button("rv-back", "← Back").on_click(cx.listener(|this, _, _, cx| {
                 this.resolver = None;
+                this.refresh_find(true);
                 cx.notify();
             })))
-            .child(div().font_family(MONO).text_size(px(12.)).child(r.path.clone()))
+            .child(div().font_family(MONO).text_size(px(12.)).child(hl_text(r.path.clone(), &self.find, &MatchTarget::ResolverHeader)))
             .child(
                 div()
                     .px_2()
@@ -1393,7 +1607,7 @@ impl RepoView {
                     Segment::Text(lines) => {
                         let first = i == 0;
                         let last = i + 1 == r.segments.len();
-                        col = col.child(context_block(lines, first, last));
+                        col = col.child(context_block(lines, i, first, last, &self.find));
                     }
                     Segment::Conflict(c) => {
                         n += 1;
@@ -1421,7 +1635,7 @@ impl RepoView {
         let accent = if resolved { theme::green() } else { theme::yellow() };
         let ours_title = format!("Ours  ·  {}", if c.ours_label.is_empty() { "current" } else { &c.ours_label });
         let theirs_title = format!("Theirs  ·  {}", if c.theirs_label.is_empty() { "incoming" } else { &c.theirs_label });
-        let side = |id: &'static str, title: String, lines: &[String], tint: Rgba, chosen: bool| {
+        let side = |id: &'static str, title: String, lines: &[String], tint: Rgba, chosen: bool, ours: bool| {
             div()
                 .flex_1()
                 .min_w_0()
@@ -1438,7 +1652,14 @@ impl RepoView {
                         .py_1()
                         .bg(with_alpha(tint, 0.08))
                         .overflow_x_scroll()
-                        .children(lines.iter().map(|l| mono_row(l, None)))
+                        .children(lines.iter().enumerate().map(|(li, l)| {
+                            let target = if ours {
+                                MatchTarget::ResolverOurs { seg: i, line: li }
+                            } else {
+                                MatchTarget::ResolverTheirs { seg: i, line: li }
+                            };
+                            mono_row(l, None, &self.find, &target)
+                        }))
                         .when(lines.is_empty(), |d| d.child(div().px_2().h(px(18.)).text_size(px(11.)).text_color(theme::faint()).child("(empty)"))),
                 )
         };
@@ -1488,8 +1709,8 @@ impl RepoView {
                 div()
                     .flex()
                     .gap_2()
-                    .child(side("ours-col", ours_title, &c.ours, theme::green(), matches!(c.choice, Choice::Ours | Choice::Both | Choice::BothReversed)))
-                    .child(side("theirs-col", theirs_title, &c.theirs, theme::accent(), matches!(c.choice, Choice::Theirs | Choice::Both | Choice::BothReversed))),
+                    .child(side("ours-col", ours_title, &c.ours, theme::green(), matches!(c.choice, Choice::Ours | Choice::Both | Choice::BothReversed), true))
+                    .child(side("theirs-col", theirs_title, &c.theirs, theme::accent(), matches!(c.choice, Choice::Theirs | Choice::Both | Choice::BothReversed), false)),
             );
             if let Some(res) = c.resolved_text() {
                 let lines: Vec<String> = res.split_inclusive('\n').map(str::to_string).collect();
@@ -1505,7 +1726,7 @@ impl RepoView {
                                 .id(("res-col", i))
                                 .py_1()
                                 .overflow_x_scroll()
-                                .children(lines.iter().map(|l| mono_row(l, None)))
+                                .children(lines.iter().enumerate().map(|(li, l)| mono_row(l, None, &self.find, &MatchTarget::ResolverResult { seg: i, line: li })))
                                 .when(lines.is_empty(), |d| d.child(div().px_2().h(px(18.)).text_size(px(11.)).text_color(theme::faint()).child("(nothing — these lines are removed)"))),
                         ),
                 );

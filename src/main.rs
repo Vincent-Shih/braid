@@ -20,6 +20,7 @@ mod app;
 mod net;
 mod updater;
 mod conflict;
+mod find;
 mod git;
 mod graph;
 mod input;
@@ -80,6 +81,15 @@ fn main() {
                     MenuItem::action("Refresh", app::Refresh),
                     MenuItem::action("Toggle Sidebar", app::ToggleSidebar),
                     MenuItem::action("Toggle Details Panel", app::ToggleDetail),
+                ],
+                disabled: false,
+            },
+            Menu {
+                name: "Edit".into(),
+                items: vec![
+                    MenuItem::action("Find…", app::Find),
+                    MenuItem::action("Find Next", app::FindNext),
+                    MenuItem::action("Find Previous", app::FindPrev),
                 ],
                 disabled: false,
             },
