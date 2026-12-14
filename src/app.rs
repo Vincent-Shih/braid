@@ -10,7 +10,7 @@ use gpui::{
     ScrollStrategy, Subscription, Task, UniformListScrollHandle, Window, actions,
 };
 
-use crate::git::{self, ChangedFile, Loc, CommitDetail, DiffLine, DiffTarget, Op, ResetMode, Snapshot, WIP};
+use crate::git::{self, ChangedFile, Loc, CommitDetail, DiffLine, DiffTarget, GraphOrder, Op, ResetMode, Snapshot, WIP};
 use crate::conflict::{self, Choice, Segment};
 use crate::find::{FindState, MatchTarget};
 use crate::graph::{self, GraphRow};
@@ -18,7 +18,7 @@ use crate::input::{InputEvent, TextInput};
 use crate::picker::Picker;
 use crate::remote;
 
-actions!(braid, [Quit, OpenRepo, CloneRepo, BrowseRepos, Refresh, ToggleSidebar, ToggleDetail, Find, FindNext, FindPrev, DialogOk, DialogCancel, DoCommit]);
+actions!(braid, [Quit, OpenRepo, CloneRepo, BrowseRepos, Refresh, ToggleSidebar, ToggleDetail, ToggleGraphOrder, Find, FindNext, FindPrev, DialogOk, DialogCancel, DoCommit]);
 
 #[derive(Clone)]
 pub enum PromptKind {
@@ -104,6 +104,7 @@ pub struct RepoView {
     pub snap: Option<Arc<Snapshot>>,
     pub rows: Arc<Vec<GraphRow>>,
     pub graph_lanes: usize,
+    pub graph_order: GraphOrder,
     pub selected: Option<String>,
     pub detail: Option<CommitDetail>,
     pub detail_loading: bool,
@@ -124,6 +125,8 @@ pub struct RepoView {
     pub password_input: Entity<TextInput>,
     pub find_input: Entity<TextInput>,
     pub find: FindState,
+    pub sidebar_filter_input: Entity<TextInput>,
+    pub sidebar_filter: String,
     pub picker: Option<Picker>,
     pub amend: bool,
     pub prompt: Option<Prompt>,
@@ -162,7 +165,8 @@ impl RepoView {
             t
         });
         let edit_input = cx.new(|cx| TextInput::multiline("Resolved text for this conflict", 5, cx));
-        let find_input = cx.new(|cx| TextInput::new("Find text on screen…", cx));
+        let find_input = cx.new(|cx| TextInput::new("Find on screen…", cx));
+        let sidebar_filter_input = cx.new(|cx| TextInput::new("Filter branches…", cx));
         let mut subs = Vec::new();
         subs.push(cx.subscribe_in(&prompt_input, window, |this, _, ev: &InputEvent, window, cx| {
             if this.picker.is_some() {
@@ -203,6 +207,20 @@ impl RepoView {
             InputEvent::SubmitPrev | InputEvent::Up => this.find_step(-1, cx),
             InputEvent::Cancel => this.close_find(window, cx),
         }));
+        subs.push(cx.subscribe_in(&sidebar_filter_input, window, |this, _, ev: &InputEvent, window, cx| match ev {
+            InputEvent::Changed => {
+                this.sidebar_filter = this.sidebar_filter_input.read(cx).text().trim().to_string();
+                this.refresh_find(true);
+                cx.notify();
+            }
+            InputEvent::Cancel => {
+                if !this.sidebar_filter.is_empty() {
+                    this.clear_sidebar_filter(window, cx);
+                }
+                window.focus(&this.focus, cx);
+            }
+            _ => {}
+        }));
         for input in [&summary, &description] {
             subs.push(cx.subscribe_in(input, window, |this, _, ev: &InputEvent, _w, cx| {
                 match ev {
@@ -218,6 +236,7 @@ impl RepoView {
             snap: None,
             rows: Arc::new(Vec::new()),
             graph_lanes: 1,
+            graph_order: GraphOrder::load(),
             selected: None,
             detail: None,
             detail_loading: false,
@@ -235,6 +254,8 @@ impl RepoView {
             password_input,
             find_input,
             find: FindState::default(),
+            sidebar_filter_input,
+            sidebar_filter: String::new(),
             picker: None,
             amend: false,
             prompt: None,
@@ -331,6 +352,7 @@ impl RepoView {
         let was = self.active;
         self.active = active;
         if active && !was && self.root.is_some() {
+            self.graph_order = GraphOrder::load();
             self.reload(window, cx);
         }
     }
@@ -537,7 +559,8 @@ impl RepoView {
         self.busy = Some("Opening repository".into());
         cx.notify();
         let p = path.clone();
-        self.spawn_bg(window, cx, move || git::load_snapshot(&p), move |this, res, window, cx| {
+        let order = self.graph_order;
+        self.spawn_bg(window, cx, move || git::load_snapshot_ordered(&p, order), move |this, res, window, cx| {
             this.busy = None;
             match res {
                 Ok(snap) => {
@@ -559,10 +582,11 @@ impl RepoView {
         let Some(root) = self.root.clone() else { return };
         self.gen_id += 1;
         let gen_id = self.gen_id;
+        let order = self.graph_order;
         self.spawn_bg(
             window,
             cx,
-            move || (git::load_snapshot(&root), git::fingerprint(&root)),
+            move || (git::load_snapshot_ordered(&root, order), git::fingerprint(&root)),
             move |this, (res, fp), window, cx| {
                 if this.gen_id != gen_id {
                     return;
@@ -576,6 +600,20 @@ impl RepoView {
                 }
             },
         );
+    }
+
+    pub fn set_graph_order(&mut self, order: GraphOrder, window: &mut Window, cx: &mut Context<Self>) {
+        if self.graph_order == order {
+            return;
+        }
+        self.graph_order = order;
+        order.save();
+        self.reload(window, cx);
+        cx.notify();
+    }
+
+    pub fn toggle_graph_order(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_graph_order(self.graph_order.toggle(), window, cx);
     }
 
     fn apply(&mut self, snap: Snapshot, window: &mut Window, cx: &mut Context<Self>) {
@@ -780,6 +818,13 @@ impl RepoView {
         }
     }
 
+    pub fn clear_sidebar_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sidebar_filter.clear();
+        self.sidebar_filter_input.update(cx, |i, cx| i.set_text("", window, cx));
+        self.refresh_find(true);
+        cx.notify();
+    }
+
     pub fn refresh_find(&mut self, preserve_current: bool) {
         if !self.find.open {
             return;
@@ -791,6 +836,7 @@ impl RepoView {
             self.diff.as_ref(),
             self.resolver.as_ref(),
             self.sidebar_hidden,
+            &self.sidebar_filter,
             self.detail_hidden,
             preserve_current,
         );
@@ -834,35 +880,56 @@ impl RepoView {
                 };
                 self.wip_scroll.scroll_to_item(child_ix);
             }
-            MatchTarget::LocalBranch(i) => {
-                self.collapsed.remove("sec-local");
-                self.sidebar_scroll.scroll_to_item(1 + i);
-            }
-            MatchTarget::RemoteBranch(i) => {
+            MatchTarget::LocalBranch(i)
+            | MatchTarget::RemoteBranch(i)
+            | MatchTarget::Tag(i)
+            | MatchTarget::Stash(i) => {
                 let Some(snap) = &self.snap else { return };
-                self.collapsed.remove("sec-remote");
-                let before = 1 + if self.collapsed.contains("sec-local") { 0 } else { snap.local.len() };
-                self.sidebar_scroll.scroll_to_item(before + 1 + i);
-            }
-            MatchTarget::Tag(i) => {
-                let Some(snap) = &self.snap else { return };
-                self.collapsed.remove("sec-tags");
-                let before = 1
-                    + if self.collapsed.contains("sec-local") { 0 } else { snap.local.len() }
-                    + 1
-                    + if self.collapsed.contains("sec-remote") { 0 } else { snap.remote.len() };
-                self.sidebar_scroll.scroll_to_item(before + 1 + i);
-            }
-            MatchTarget::Stash(i) => {
-                let Some(snap) = &self.snap else { return };
-                self.collapsed.remove("sec-stash");
-                let before = 1
-                    + if self.collapsed.contains("sec-local") { 0 } else { snap.local.len() }
-                    + 1
-                    + if self.collapsed.contains("sec-remote") { 0 } else { snap.remote.len() }
-                    + 1
-                    + if self.collapsed.contains("sec-tags") { 0 } else { snap.tags.len() };
-                self.sidebar_scroll.scroll_to_item(before + 1 + i);
+                let filter = self.sidebar_filter.as_str();
+                let filtering = !filter.is_empty();
+                let matches = |s: &str| !filtering || !crate::find::find_ranges(s, filter, false).is_empty();
+                let local_ix: Vec<usize> = snap.local.iter().enumerate().filter(|(_, b)| matches(&b.name)).map(|(idx, _)| idx).collect();
+                let remote_ix: Vec<usize> = snap.remote.iter().enumerate().filter(|(_, b)| matches(&b.name)).map(|(idx, _)| idx).collect();
+                let tag_ix: Vec<usize> = snap.tags.iter().enumerate().filter(|(_, t)| matches(&t.name)).map(|(idx, _)| idx).collect();
+                let stash_ix: Vec<usize> = snap.stashes.iter().enumerate().filter(|(_, s)| matches(&s.message)).map(|(idx, _)| idx).collect();
+
+                let expanded = |key: &str, count: usize, collapsed: &HashSet<&'static str>| {
+                    if filtering { count > 0 } else { !collapsed.contains(key) }
+                };
+
+                let child_ix = match target {
+                    MatchTarget::LocalBranch(_) => {
+                        self.collapsed.remove("sec-local");
+                        local_ix.iter().position(|&idx| idx == i).map(|p| 1 + p)
+                    }
+                    MatchTarget::RemoteBranch(_) => {
+                        self.collapsed.remove("sec-remote");
+                        let before = 1 + if expanded("sec-local", local_ix.len(), &self.collapsed) { local_ix.len() } else { 0 };
+                        remote_ix.iter().position(|&idx| idx == i).map(|p| before + 1 + p)
+                    }
+                    MatchTarget::Tag(_) => {
+                        self.collapsed.remove("sec-tags");
+                        let before = 1
+                            + if expanded("sec-local", local_ix.len(), &self.collapsed) { local_ix.len() } else { 0 }
+                            + 1
+                            + if expanded("sec-remote", remote_ix.len(), &self.collapsed) { remote_ix.len() } else { 0 };
+                        tag_ix.iter().position(|&idx| idx == i).map(|p| before + 1 + p)
+                    }
+                    MatchTarget::Stash(_) => {
+                        self.collapsed.remove("sec-stash");
+                        let before = 1
+                            + if expanded("sec-local", local_ix.len(), &self.collapsed) { local_ix.len() } else { 0 }
+                            + 1
+                            + if expanded("sec-remote", remote_ix.len(), &self.collapsed) { remote_ix.len() } else { 0 }
+                            + 1
+                            + if expanded("sec-tags", tag_ix.len(), &self.collapsed) { tag_ix.len() } else { 0 };
+                        stash_ix.iter().position(|&idx| idx == i).map(|p| before + 1 + p)
+                    }
+                    _ => unreachable!(),
+                };
+                if let Some(ix) = child_ix {
+                    self.sidebar_scroll.scroll_to_item(ix);
+                }
             }
             MatchTarget::DiffHeader
             | MatchTarget::ResolverHeader

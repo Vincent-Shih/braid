@@ -81,6 +81,7 @@ fn main() {
                     MenuItem::action("Refresh", app::Refresh),
                     MenuItem::action("Toggle Sidebar", app::ToggleSidebar),
                     MenuItem::action("Toggle Details Panel", app::ToggleDetail),
+                    MenuItem::action("Toggle Graph Order (Date / Topo)", app::ToggleGraphOrder),
                 ],
                 disabled: false,
             },

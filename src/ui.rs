@@ -426,6 +426,7 @@ impl Render for RepoView {
                 this.refresh_find(true);
                 cx.notify();
             }))
+            .on_action(cx.listener(|this, _: &ToggleGraphOrder, w, cx| this.toggle_graph_order(w, cx)))
             .on_action(cx.listener(|this, _: &Find, w, cx| this.open_find(w, cx)))
             .on_action(cx.listener(|this, _: &FindNext, _, cx| this.find_step(1, cx)))
             .on_action(cx.listener(|this, _: &FindPrev, _, cx| this.find_step(-1, cx)))
@@ -447,7 +448,6 @@ impl Render for RepoView {
             .font_family(".SystemUIFont")
             .child(self.toolbar(cx))
             .children(self.state_banner(cx))
-            .children(self.find_bar(cx))
             .child(div().flex_1().min_h_0().flex().child(body))
             .child(self.status_bar())
             .children(self.menu_overlay(viewport, cx))
@@ -543,17 +543,6 @@ impl RepoView {
                     .child(button("tb-stash", "Stash").on_click(cx.listener(|this, _, w, cx| this.stash_quick(w, cx))))
                     .child(button("tb-pop", "Pop").on_click(cx.listener(|this, _, w, cx| this.pop_stash(w, cx))))
                     .child(button("tb-refresh", "Refresh").on_click(cx.listener(|this, _, w, cx| this.reload(w, cx))))
-                    .child(
-                        button("tb-find", "⌕ Find")
-                            .when(self.find.open, |d| d.border_color(theme::accent()).text_color(theme::accent()))
-                            .on_click(cx.listener(|this, _, w, cx| {
-                                if this.find.open {
-                                    this.close_find(w, cx);
-                                } else {
-                                    this.open_find(w, cx);
-                                }
-                            })),
-                    )
                     .child(panel_toggle("tb-detail", false, !self.detail_hidden).on_click(cx.listener(|this, _, _, cx| {
                         this.detail_hidden = !this.detail_hidden;
                         this.refresh_find(true);
@@ -562,7 +551,31 @@ impl RepoView {
             })
     }
 
-    fn find_bar(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+    fn find_trigger_btn(&self, id: &'static str, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .id(id)
+            .flex_none()
+            .w(px(22.))
+            .h(px(20.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_sm()
+            .cursor_pointer()
+            .text_size(px(13.))
+            .when(self.find.open, |d| d.bg(with_alpha(theme::accent(), 0.22)).text_color(theme::accent()))
+            .when(!self.find.open, |d| d.text_color(theme::dim()).hover(|s| s.bg(theme::hover()).text_color(theme::text())))
+            .on_click(cx.listener(|this, _, w, cx| {
+                if this.find.open {
+                    this.close_find(w, cx);
+                } else {
+                    this.open_find(w, cx);
+                }
+            }))
+            .child("⌕")
+    }
+
+    fn find_floating(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         if !self.find.open || self.snap.is_none() {
             return None;
         }
@@ -577,20 +590,27 @@ impl RepoView {
         };
         let area = self.find.current().map(|m| m.target.area_label());
         let can_step = total > 0;
+        let top_y = if self.resolver.is_some() {
+            46.0
+        } else if self.diff.is_some() {
+            42.0
+        } else {
+            34.0
+        };
         let nav_btn = |id: &'static str, label: &'static str| {
             div()
                 .id(id)
                 .flex_none()
-                .w(px(26.))
-                .h(px(26.))
+                .w(px(24.))
+                .h(px(24.))
                 .flex()
                 .items_center()
                 .justify_center()
                 .rounded_md()
                 .border_1()
                 .border_color(theme::border())
-                .bg(theme::panel_alt())
-                .text_size(px(12.))
+                .bg(theme::panel())
+                .text_size(px(11.))
                 .when(can_step, |d| d.cursor_pointer().text_color(theme::text()).hover(|s| s.bg(theme::hover())))
                 .when(!can_step, |d| d.text_color(theme::faint()))
                 .child(label)
@@ -598,30 +618,35 @@ impl RepoView {
 
         Some(
             div()
-                .flex_none()
-                .h(px(38.))
+                .absolute()
+                .top(px(top_y))
+                .right(px(14.))
                 .flex()
                 .items_center()
-                .gap_2()
-                .px_3()
-                .bg(theme::panel())
-                .border_b_1()
+                .gap(px(6.))
+                .px_2()
+                .py(px(6.))
+                .rounded_lg()
+                .bg(theme::panel_alt())
+                .border_1()
                 .border_color(theme::border())
+                .shadow_lg()
+                .occlude()
                 .child(div().flex_none().text_size(px(12.)).text_color(theme::dim()).child("⌕"))
-                .child(div().w(px(320.)).max_w(px(380.)).child(self.find_input.clone()))
+                .child(div().w(px(210.)).child(self.find_input.clone()))
                 .child(
                     div()
                         .id("find-case")
                         .flex_none()
-                        .h(px(26.))
-                        .px_2()
+                        .h(px(24.))
+                        .px(px(6.))
                         .flex()
                         .items_center()
                         .rounded_md()
                         .cursor_pointer()
                         .border_1()
                         .border_color(if self.find.case_sensitive { theme::accent() } else { theme::border() })
-                        .bg(if self.find.case_sensitive { with_alpha(theme::accent(), 0.2) } else { theme::panel_alt() })
+                        .bg(if self.find.case_sensitive { with_alpha(theme::accent(), 0.2) } else { theme::panel() })
                         .text_size(px(11.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(if self.find.case_sensitive { theme::accent() } else { theme::dim() })
@@ -633,7 +658,7 @@ impl RepoView {
                     d.child(
                         div()
                             .flex_none()
-                            .text_size(px(12.))
+                            .text_size(px(11.))
                             .text_color(if total == 0 { theme::red() } else { theme::dim() })
                             .child(count_text),
                     )
@@ -642,29 +667,27 @@ impl RepoView {
                     d.child(
                         div()
                             .flex_none()
-                            .px_2()
+                            .px(px(6.))
                             .h(px(18.))
                             .flex()
                             .items_center()
                             .rounded_md()
-                            .bg(theme::panel_alt())
+                            .bg(theme::panel())
                             .border_1()
                             .border_color(theme::border())
-                            .text_size(px(11.))
+                            .text_size(px(10.))
                             .text_color(theme::dim())
                             .child(a),
                     )
                 })
                 .child(nav_btn("find-prev", "↑").when(can_step, |d| d.on_click(cx.listener(|this, _, _, cx| this.find_step(-1, cx)))))
                 .child(nav_btn("find-next", "↓").when(can_step, |d| d.on_click(cx.listener(|this, _, _, cx| this.find_step(1, cx)))))
-                .child(div().flex_1())
-                .child(div().flex_none().text_size(px(11.)).text_color(theme::faint()).child("Enter next  ·  Shift+Enter prev  ·  Esc close"))
                 .child(
                     div()
                         .id("find-close")
                         .flex_none()
-                        .w(px(24.))
-                        .h(px(24.))
+                        .w(px(22.))
+                        .h(px(22.))
                         .flex()
                         .items_center()
                         .justify_center()
@@ -746,14 +769,27 @@ impl RepoView {
             .size_full()
             .flex()
             .when(!self.sidebar_hidden, |d| d.child(self.sidebar(cx)))
-            .child(div().flex_1().min_w_0().flex().flex_col().child(self.center(cx)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .relative()
+                    .child(self.center(cx))
+                    .children(self.find_floating(cx)),
+            )
             .when(!self.detail_hidden, |d| d.child(self.right_panel(cx)))
     }
 
     // ───────────────────────────── sidebar ─────────────────────────────
 
-    fn sidebar_header(&self, key: &'static str, title: &str, count: usize, cx: &mut Context<Self>) -> impl IntoElement {
-        let collapsed = self.collapsed.contains(key);
+    fn sidebar_header(&self, key: &'static str, title: &str, shown: usize, total: usize, expanded: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        let count_str = if !self.sidebar_filter.is_empty() {
+            format!("{shown}/{total}")
+        } else {
+            total.to_string()
+        };
         div()
             .id(key)
             .flex()
@@ -770,13 +806,37 @@ impl RepoView {
                 }
                 cx.notify();
             }))
-            .child(div().w(px(10.)).text_color(theme::faint()).text_size(px(10.)).child(if collapsed { "▶" } else { "▼" }))
+            .child(div().w(px(10.)).text_color(theme::faint()).text_size(px(10.)).child(if expanded { "▼" } else { "▶" }))
             .child(section_title(title.to_uppercase()))
-            .child(div().text_size(px(11.)).text_color(theme::faint()).child(count.to_string()))
+            .child(div().text_size(px(11.)).text_color(theme::faint()).child(count_str))
+    }
+
+    fn sidebar_text(&self, text: String, target: &MatchTarget) -> AnyElement {
+        if self.find.is_active() {
+            return hl_text(text, &self.find, target);
+        }
+        if !self.sidebar_filter.is_empty() {
+            let ranges = find::find_ranges(&text, &self.sidebar_filter, false);
+            return hl_ranges_text(text, ranges, None);
+        }
+        text.into_any_element()
     }
 
     fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(snap) = self.snap.clone() else { return div().into_any_element() };
+        let filter = self.sidebar_filter.as_str();
+        let filtering = !filter.is_empty();
+        let matches = |s: &str| !filtering || !find::find_ranges(s, filter, false).is_empty();
+
+        let local: Vec<(usize, &git::Branch)> = snap.local.iter().enumerate().filter(|(_, b)| matches(&b.name)).collect();
+        let remote: Vec<(usize, &git::Branch)> = snap.remote.iter().enumerate().filter(|(_, b)| matches(&b.name)).collect();
+        let tags: Vec<(usize, &git::Tag)> = snap.tags.iter().enumerate().filter(|(_, t)| matches(&t.name)).collect();
+        let stashes: Vec<(usize, &git::Stash)> = snap.stashes.iter().enumerate().filter(|(_, s)| matches(&s.message)).collect();
+
+        let is_expanded = |key: &'static str, count: usize| {
+            if filtering { count > 0 } else { !self.collapsed.contains(key) }
+        };
+
         let item = |id: (&'static str, usize)| {
             div()
                 .id(id)
@@ -799,9 +859,11 @@ impl RepoView {
             .pb_4();
 
         // Local branches
-        col = col.child(self.sidebar_header("sec-local", "Local", snap.local.len(), cx));
-        if !self.collapsed.contains("sec-local") {
-            for (i, b) in snap.local.iter().enumerate() {
+        let exp_local = is_expanded("sec-local", local.len());
+        col = col.child(self.sidebar_header("sec-local", "Local", local.len(), snap.local.len(), exp_local, cx));
+        if exp_local {
+            for (i, b) in &local {
+                let i = *i;
                 let (name, hash) = (b.name.clone(), b.hash.clone());
                 let (n2, n3) = (name.clone(), name.clone());
                 col = col.child(
@@ -819,7 +881,7 @@ impl RepoView {
                             this.open_menu(e.position, items, cx);
                         }))
                         .child(div().flex_none().w(px(12.)).text_size(px(10.)).child(if b.is_head { "●" } else { "○" }))
-                        .child(div().flex_1().min_w_0().truncate().child(hl_text(name, &self.find, &MatchTarget::LocalBranch(i))))
+                        .child(div().flex_1().min_w_0().truncate().child(self.sidebar_text(name, &MatchTarget::LocalBranch(i))))
                         .when(b.ahead > 0, |d| d.child(div().text_size(px(11.)).text_color(theme::green()).child(format!("↑{}", b.ahead))))
                         .when(b.behind > 0, |d| d.child(div().text_size(px(11.)).text_color(theme::yellow()).child(format!("↓{}", b.behind)))),
                 );
@@ -827,9 +889,11 @@ impl RepoView {
         }
 
         // Remote branches
-        col = col.child(self.sidebar_header("sec-remote", "Remote", snap.remote.len(), cx));
-        if !self.collapsed.contains("sec-remote") {
-            for (i, b) in snap.remote.iter().enumerate() {
+        let exp_remote = is_expanded("sec-remote", remote.len());
+        col = col.child(self.sidebar_header("sec-remote", "Remote", remote.len(), snap.remote.len(), exp_remote, cx));
+        if exp_remote {
+            for (i, b) in &remote {
+                let i = *i;
                 let (name, hash) = (b.name.clone(), b.hash.clone());
                 let (n2, n3) = (name.clone(), name.clone());
                 col = col.child(
@@ -846,15 +910,17 @@ impl RepoView {
                             this.open_menu(e.position, items, cx);
                         }))
                         .child(div().flex_none().w(px(12.)).text_size(px(10.)).text_color(theme::faint()).child("☁"))
-                        .child(div().flex_1().min_w_0().truncate().child(hl_text(name, &self.find, &MatchTarget::RemoteBranch(i)))),
+                        .child(div().flex_1().min_w_0().truncate().child(self.sidebar_text(name, &MatchTarget::RemoteBranch(i)))),
                 );
             }
         }
 
         // Tags
-        col = col.child(self.sidebar_header("sec-tags", "Tags", snap.tags.len(), cx));
-        if !self.collapsed.contains("sec-tags") {
-            for (i, t) in snap.tags.iter().enumerate() {
+        let exp_tags = is_expanded("sec-tags", tags.len());
+        col = col.child(self.sidebar_header("sec-tags", "Tags", tags.len(), snap.tags.len(), exp_tags, cx));
+        if exp_tags {
+            for (i, t) in &tags {
+                let i = *i;
                 let (name, hash) = (t.name.clone(), t.hash.clone());
                 let (n2, h2) = (name.clone(), hash.clone());
                 col = col.child(
@@ -872,15 +938,17 @@ impl RepoView {
                             this.open_menu(e.position, items, cx);
                         }))
                         .child(div().flex_none().w(px(12.)).text_size(px(10.)).text_color(theme::yellow()).child("◆"))
-                        .child(div().flex_1().min_w_0().truncate().child(hl_text(name, &self.find, &MatchTarget::Tag(i)))),
+                        .child(div().flex_1().min_w_0().truncate().child(self.sidebar_text(name, &MatchTarget::Tag(i)))),
                 );
             }
         }
 
         // Stashes
-        col = col.child(self.sidebar_header("sec-stash", "Stashes", snap.stashes.len(), cx));
-        if !self.collapsed.contains("sec-stash") {
-            for (i, s) in snap.stashes.iter().enumerate() {
+        let exp_stash = is_expanded("sec-stash", stashes.len());
+        col = col.child(self.sidebar_header("sec-stash", "Stashes", stashes.len(), snap.stashes.len(), exp_stash, cx));
+        if exp_stash {
+            for (i, s) in &stashes {
+                let i = *i;
                 let name = s.name.clone();
                 let (n1, n2) = (name.clone(), name.clone());
                 col = col.child(
@@ -895,10 +963,56 @@ impl RepoView {
                             this.open_menu(e.position, items, cx);
                         }))
                         .child(div().flex_none().w(px(12.)).text_size(px(10.)).text_color(theme::purple()).child("▣"))
-                        .child(div().flex_1().min_w_0().truncate().child(hl_text(s.message.clone(), &self.find, &MatchTarget::Stash(i)))),
+                        .child(div().flex_1().min_w_0().truncate().child(self.sidebar_text(s.message.clone(), &MatchTarget::Stash(i)))),
                 );
             }
         }
+
+        if filtering && local.is_empty() && remote.is_empty() && tags.is_empty() && stashes.is_empty() {
+            col = col.child(div().px_3().py_2().text_size(px(12.)).text_color(theme::faint()).child("No matching branches, tags or stashes"));
+        }
+
+        let filter_bar = div()
+            .flex_none()
+            .px_2()
+            .py(px(6.))
+            .border_b_1()
+            .border_color(theme::border())
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .child(
+                div()
+                    .id("sb-filter-icon")
+                    .flex_none()
+                    .text_size(px(13.))
+                    .text_color(if filtering { theme::accent() } else { theme::dim() })
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _, w, cx| {
+                        let h = this.sidebar_filter_input.focus_handle(cx);
+                        w.focus(&h, cx);
+                    }))
+                    .child("⌕"),
+            )
+            .child(div().flex_1().min_w_0().child(self.sidebar_filter_input.clone()))
+            .when(filtering, |d| {
+                d.child(
+                    div()
+                        .id("sb-filter-clear")
+                        .flex_none()
+                        .w(px(20.))
+                        .h(px(20.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded_sm()
+                        .cursor_pointer()
+                        .text_color(theme::dim())
+                        .hover(|s| s.bg(theme::hover()).text_color(theme::text()))
+                        .on_click(cx.listener(|this, _, w, cx| this.clear_sidebar_filter(w, cx)))
+                        .child("×"),
+                )
+            });
 
         div()
             .flex_none()
@@ -907,9 +1021,17 @@ impl RepoView {
             .bg(theme::panel())
             .border_r_1()
             .border_color(theme::border())
-            .relative()
-            .child(col.track_scroll(&self.sidebar_scroll))
-            .child(scrollbar("sidebar-bar", self.sidebar_scroll.clone()))
+            .flex()
+            .flex_col()
+            .child(filter_bar)
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .relative()
+                    .child(col.track_scroll(&self.sidebar_scroll))
+                    .child(scrollbar("sidebar-bar", self.sidebar_scroll.clone())),
+            )
             .into_any_element()
     }
 
@@ -925,9 +1047,39 @@ impl RepoView {
         let count = self.snap.as_ref().map_or(0, |s| s.commits.len());
         let graph_w = LANE_W * self.graph_lanes.min(MAX_LANES) as f32 + 6.0;
 
+        let order_btn = |id: &'static str, label: &'static str, target: git::GraphOrder| {
+            let active = self.graph_order == target;
+            div()
+                .id(id)
+                .px_2()
+                .h(px(18.))
+                .flex()
+                .items_center()
+                .rounded_sm()
+                .cursor_pointer()
+                .text_size(px(10.5))
+                .font_weight(if active { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
+                .when(active, |d| d.bg(with_alpha(theme::accent(), 0.22)).text_color(theme::accent()))
+                .when(!active, |d| d.text_color(theme::faint()).hover(|s| s.text_color(theme::text()).bg(theme::hover())))
+                .on_click(cx.listener(move |this, _, w, cx| this.set_graph_order(target, w, cx)))
+                .child(label)
+        };
+        let order_switch = div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(2.))
+            .p(px(2.))
+            .rounded_md()
+            .bg(theme::bg())
+            .border_1()
+            .border_color(theme::border())
+            .child(order_btn("ord-date", "Date", git::GraphOrder::Date))
+            .child(order_btn("ord-topo", "Topo", git::GraphOrder::Topo));
+
         let header = div()
             .flex_none()
-            .h(px(26.))
+            .h(px(28.))
             .flex()
             .items_center()
             .gap_2()
@@ -939,10 +1091,21 @@ impl RepoView {
             .text_color(theme::dim())
             .font_weight(FontWeight::SEMIBOLD)
             .child(div().flex_none().w(px(graph_w.max(56.))).whitespace_nowrap().overflow_hidden().child("GRAPH"))
-            .child(div().flex_1().child("COMMIT MESSAGE"))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .pr_1()
+                    .child("COMMIT MESSAGE")
+                    .child(order_switch),
+            )
             .child(div().flex_none().w(px(130.)).child("AUTHOR"))
             .child(div().flex_none().w(px(116.)).child("DATE"))
-            .child(div().flex_none().w(px(58.)).child("SHA"));
+            .child(div().flex_none().w(px(58.)).child("SHA"))
+            .child(self.find_trigger_btn("graph-find-btn", cx));
 
         let list = uniform_list(
             "commits",
@@ -1032,6 +1195,7 @@ impl RepoView {
                         hl_text(c.short().to_string(), &self.find, &MatchTarget::CommitSha(ix))
                     }),
             )
+            .child(div().flex_none().w(px(22.)))
     }
 
     // ───────────────────────────── diff view ─────────────────────────────
@@ -1063,7 +1227,8 @@ impl RepoView {
             .when(!kind.is_empty(), |d| d.child(div().px_2().rounded_md().bg(theme::panel_alt()).text_size(px(11.)).text_color(theme::dim()).child(kind)))
             .child(div().flex_1())
             .child(div().text_color(theme::green()).child(format!("+{adds}")))
-            .child(div().text_color(theme::red()).child(format!("−{dels}")));
+            .child(div().text_color(theme::red()).child(format!("−{dels}")))
+            .child(self.find_trigger_btn("diff-find-btn", cx));
 
         let body: AnyElement = if d.loading {
             div().p_4().text_color(theme::dim()).child("Loading diff…").into_any_element()
@@ -1566,7 +1731,8 @@ impl RepoView {
                 primary_button("rv-save", "Save & stage", can_save)
                     .px_4()
                     .when(can_save, |d| d.on_click(cx.listener(|this, _, w, cx| this.save_resolver(w, cx)))),
-            );
+            )
+            .child(self.find_trigger_btn("rv-find-btn", cx));
 
         let body: AnyElement = if r.loading {
             div().p_4().text_color(theme::dim()).child("Reading file…").into_any_element()

@@ -6,6 +6,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+- **Graph ordering toggle (`Date` / `Topo`)**: switch between chronological date order (`--date-order`, now the default so parallel branches like `dev` and `stg` interleave by time and close merge lanes immediately) and topological branch-grouped order (`--topo-order`) right from the commit graph header bar or **File > Toggle Graph Order (Date / Topo)**. Your choice is remembered across restarts.
+- **Sidebar live filter**: type directly in the filter box at the top of the left sidebar to filter local branches, remote branches, tags and stashes in real time (`×` or `Esc` to clear).
+
+### Changed
+- **Find on screen** (`Ctrl/⌘ + F`): moved the search trigger (`⌕`) to the top-right corner of the commit graph (and diff / conflict views) and turned the search bar into a compact floating box at the top-right of the graph so opening it does not shift the layout.
+
 ## [0.4.0] - 2026-12-14
 
 ### Added

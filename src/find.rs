@@ -258,6 +258,7 @@ impl FindState {
         diff: Option<&DiffView>,
         resolver: Option<&Resolver>,
         sidebar_hidden: bool,
+        sidebar_filter: &str,
         detail_hidden: bool,
         preserve_current: bool,
     ) {
@@ -391,19 +392,30 @@ impl FindState {
             }
         }
 
-        // 3. Left sidebar, when visible.
+        // 3. Left sidebar, when visible (respecting the live sidebar filter).
         if !sidebar_hidden {
+            let matches_filter = |text: &str| {
+                sidebar_filter.is_empty() || !find_ranges(text, sidebar_filter, false).is_empty()
+            };
             for (i, b) in snap.local.iter().enumerate() {
-                push(MatchTarget::LocalBranch(i), &b.name);
+                if matches_filter(&b.name) {
+                    push(MatchTarget::LocalBranch(i), &b.name);
+                }
             }
             for (i, b) in snap.remote.iter().enumerate() {
-                push(MatchTarget::RemoteBranch(i), &b.name);
+                if matches_filter(&b.name) {
+                    push(MatchTarget::RemoteBranch(i), &b.name);
+                }
             }
             for (i, t) in snap.tags.iter().enumerate() {
-                push(MatchTarget::Tag(i), &t.name);
+                if matches_filter(&t.name) {
+                    push(MatchTarget::Tag(i), &t.name);
+                }
             }
             for (i, s) in snap.stashes.iter().enumerate() {
-                push(MatchTarget::Stash(i), &s.message);
+                if matches_filter(&s.message) {
+                    push(MatchTarget::Stash(i), &s.message);
+                }
             }
         }
 
@@ -523,7 +535,7 @@ mod tests {
             files: vec![ChangedFile { status: 'A', path: "src/search.rs".into(), old_path: None }],
         };
         let mut f = FindState { open: true, query: "search".into(), ..Default::default() };
-        f.refresh(Some(&snap), Some("abcdef1234567890"), Some(&detail), None, None, false, false, false);
+        f.refresh(Some(&snap), Some("abcdef1234567890"), Some(&detail), None, None, false, "", false, false);
 
         let targets: Vec<MatchTarget> = f.matches.iter().map(|m| m.target.clone()).collect();
         assert_eq!(
@@ -560,7 +572,7 @@ mod tests {
             scroll: gpui::UniformListScrollHandle::new(),
         };
         let mut f = FindState { open: true, query: "search".into(), ..Default::default() };
-        f.refresh(Some(&snap), Some(WIP), None, Some(&diff), None, true, true, false);
+        f.refresh(Some(&snap), Some(WIP), None, Some(&diff), None, true, "", true, false);
         assert_eq!(f.matches.len(), 2);
         assert_eq!(f.matches[0], FindMatch { target: MatchTarget::DiffLine(0), occurrence: 0 });
         assert_eq!(f.matches[1], FindMatch { target: MatchTarget::DiffLine(0), occurrence: 1 });

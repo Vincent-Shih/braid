@@ -9,6 +9,62 @@ use std::process::{Command, Stdio};
 pub const WIP: &str = "WIP";
 pub const LOG_LIMIT: usize = 5000;
 
+/// Commit graph ordering passed to `git log`.
+/// Both modes preserve topological validity (children before parents); `Date` breaks ties by
+/// commit timestamp so parallel branches (`dev`, `stg`, `uat`) interleave chronologically,
+/// whereas `Topo` keeps each branch's commits grouped together.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum GraphOrder {
+    #[default]
+    Date,
+    Topo,
+}
+
+impl GraphOrder {
+    pub fn git_arg(self) -> &'static str {
+        match self {
+            GraphOrder::Date => "--date-order",
+            GraphOrder::Topo => "--topo-order",
+        }
+    }
+
+    pub fn id(self) -> &'static str {
+        match self {
+            GraphOrder::Date => "date",
+            GraphOrder::Topo => "topo",
+        }
+    }
+
+    pub fn from_id(s: &str) -> Self {
+        match s.trim() {
+            "topo" => GraphOrder::Topo,
+            _ => GraphOrder::Date,
+        }
+    }
+
+    pub fn toggle(self) -> Self {
+        match self {
+            GraphOrder::Date => GraphOrder::Topo,
+            GraphOrder::Topo => GraphOrder::Date,
+        }
+    }
+
+    pub fn load() -> Self {
+        crate::remote::config_dir()
+            .map(|d| d.join("graph_order"))
+            .and_then(|f| std::fs::read_to_string(f).ok())
+            .map(|s| Self::from_id(&s))
+            .unwrap_or_default()
+    }
+
+    pub fn save(self) {
+        if let Some(d) = crate::remote::config_dir() {
+            let _ = std::fs::create_dir_all(&d);
+            let _ = std::fs::write(d.join("graph_order"), format!("{}\n", self.id()));
+        }
+    }
+}
+
 // ───────────────────────────── process helpers ─────────────────────────────
 
 struct Raw {
@@ -485,12 +541,13 @@ fn parse_log(out: &str) -> Vec<Commit> {
         .collect()
 }
 
-fn load_log(repo: &Loc, limit: usize) -> Result<Vec<Commit>> {
+fn load_log(repo: &Loc, limit: usize, order: GraphOrder) -> Result<Vec<Commit>> {
     let fmt = "--format=%H%x1f%P%x1f%an%x1f%at%x1f%ad%x1f%s%x1e";
     let n = format!("-n{limit}");
+    let ord = order.git_arg();
     let args = [
         "log",
-        "--topo-order",
+        ord,
         "--date=format-local:%Y-%m-%d %H:%M",
         fmt,
         &n,
@@ -506,7 +563,7 @@ fn load_log(repo: &Loc, limit: usize) -> Result<Vec<Commit>> {
             let msg = e.to_string();
             if msg.contains("unknown revision") || msg.contains("does not have any commits") {
                 let args = [
-                    "log", "--topo-order", "--date=format-local:%Y-%m-%d %H:%M", fmt, &n,
+                    "log", ord, "--date=format-local:%Y-%m-%d %H:%M", fmt, &n,
                     "--branches", "--remotes", "--tags",
                 ];
                 Ok(run(repo, &args).map(|o| parse_log(&o)).unwrap_or_default())
@@ -568,6 +625,10 @@ fn detect_state(repo: &Loc) -> Option<RepoState> {
 }
 
 pub fn load_snapshot(loc: &Loc) -> Result<Snapshot> {
+    load_snapshot_ordered(loc, GraphOrder::default())
+}
+
+pub fn load_snapshot_ordered(loc: &Loc, order: GraphOrder) -> Result<Snapshot> {
     let root = find_root(loc)?;
     let repo = &root;
 
@@ -581,7 +642,7 @@ pub fn load_snapshot(loc: &Loc) -> Result<Snapshot> {
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
 
-    let mut commits = load_log(repo, LOG_LIMIT)?;
+    let mut commits = load_log(repo, LOG_LIMIT, order)?;
     let truncated = commits.len() >= LOG_LIMIT;
 
     let mut local = Vec::new();
@@ -1620,5 +1681,17 @@ mod tests {
         let bad = dest.parent().unwrap().join("bad");
         assert!(clone_repo("/definitely/not/a/repo", &bad, &[]).is_err());
         let _ = fs::remove_dir_all(dest.parent().unwrap());
+    }
+
+    #[test]
+    fn graph_order_defaults_and_toggles() {
+        assert_eq!(GraphOrder::default(), GraphOrder::Date);
+        assert_eq!(GraphOrder::Date.git_arg(), "--date-order");
+        assert_eq!(GraphOrder::Topo.git_arg(), "--topo-order");
+        assert_eq!(GraphOrder::from_id("topo\n"), GraphOrder::Topo);
+        assert_eq!(GraphOrder::from_id("date"), GraphOrder::Date);
+        assert_eq!(GraphOrder::from_id("anything-else"), GraphOrder::Date);
+        assert_eq!(GraphOrder::Date.toggle(), GraphOrder::Topo);
+        assert_eq!(GraphOrder::Topo.toggle(), GraphOrder::Date);
     }
 }

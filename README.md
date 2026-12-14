@@ -19,7 +19,7 @@
 
 ## Features
 
-- **A graph you can read**: colour-coded lanes, smooth merge curves, and glass-style badges for local branches, remotes, tags and `HEAD`. The trunk stays in the first lane, merge commits are dimmed, and a branch and its remote copy share one badge.
+- **A graph you can read**: colour-coded lanes, smooth merge curves, and glass-style badges for local branches, remotes, tags and `HEAD`. The trunk stays in the first lane, merge commits are dimmed, a branch and its remote copy share one badge, and a quick **Date / Topo** toggle in the graph header lets you switch between chronological and topological branch-grouped ordering (remembered across restarts).
 - **Everyday Git, one click away**: fetch, pull, push, checkout (also of remote branches and single commits), create and delete branches and tags, merge, rebase, cherry-pick, revert, reset, stash, stage, unstage, discard and commit with a multi-line description or amend.
 - **Resolve merge conflicts in the app**: *ours* and *theirs* side by side. Accept either side, both, both reversed, or edit the result by hand, then stage with one click and *Continue* or *Abort* the merge, rebase, cherry-pick or revert.
 - **GitHub & GitLab accounts**: link your GitHub, `gitlab.com` and self-hosted GitLab accounts (several at the same time), search all your repositories in one merged list, and tick multiple repositories to clone them together. Sign in through the browser (with a public-only option on GitHub) or with a personal access token for self-hosted GitLab. Tokens stay in your system keychain, are never written to `.git/config`, and each repository fetches and pushes with the account it came from.
@@ -28,7 +28,7 @@
 - **Updates on your terms**: Braid tells you when a new version exists (never forced). Choose *Braid > Check for Updates…* to check any time; it downloads, verifies the checksum and signature, and restarts only when you agree. Homebrew and Linux package installs are shown the right command instead. To stop the start-up check, create an empty file named `no_update_check` in Braid's config folder (`~/.config/braid`, or `%APPDATA%\braid` on Windows).
 - **Many repositories, one window**: local and remote repositories side by side in tabs. Your tabs are restored on the next start.
 - **Diffs that are never cut off**: long lines scroll horizontally, and every scrollable area has a scrollbar.
-- **Find any text on screen** (`Ctrl/⌘ + F`): search and highlight matches across the commit graph, diff viewer, conflict resolver, commit details, changed files and sidebar, with case-sensitive toggle (`Aa`), match counter and instant jump between results.
+- **Find any text on screen & filter branches**: press `Ctrl/⌘ + F` (or click `⌕` at the top-right of the graph) to search and highlight matches across the entire window in a compact floating box, with case-sensitive toggle (`Aa`), match counter and instant jump between results; type directly into the sidebar filter box to narrow down branches, tags and stashes in real time.
 - **Collapsible panels**, native menus, full IME support for CJK input, and a dark theme.
 - **Small and quick**: a single native binary of about 12 MB, drawn on the GPU, around 120 MB of memory for a typical repository.
 - **Uses the Git you already have**: Braid runs your installed `git`, so hooks, config and behaviour match your terminal.
