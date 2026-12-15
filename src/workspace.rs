@@ -665,7 +665,9 @@ impl Workspace {
             .border_1()
             .border_color(theme::border())
             .shadow_lg()
-            .occlude();
+            .occlude()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation());
         for (i, item) in menu.items.iter().enumerate() {
             match item.action.clone() {
                 None => list = list.child(div().my(px(4.)).h(px(1.)).bg(theme::border())),
@@ -692,7 +694,7 @@ impl Workspace {
         Some(
             div()
                 .absolute()
-                .size_full()
+                .inset_0()
                 .occlude()
                 .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
                     this.tab_menu = None;
