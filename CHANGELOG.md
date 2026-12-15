@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-15
+
 ### Added
 - **Tab right-click menu & move between windows**: right-click any tab to **Move to New Window**, **Move to Window: …** (send directly to another open window and focus it), **Close Tab**, **Close Other Tabs**, or **Close Window**.
 
@@ -85,7 +87,8 @@ First public release.
 - Native menus, an Input Method Editor (IME) friendly text field, and a dark theme.
 - Prebuilt packages for macOS (universal), Linux (x86_64, arm64) and Windows (x86_64, arm64).
 
-[Unreleased]: https://github.com/Vincent-Shih/braid/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/Vincent-Shih/braid/compare/v0.6.1...HEAD
+[0.6.1]: https://github.com/Vincent-Shih/braid/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/Vincent-Shih/braid/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/Vincent-Shih/braid/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/Vincent-Shih/braid/compare/v0.3.0...v0.4.0
