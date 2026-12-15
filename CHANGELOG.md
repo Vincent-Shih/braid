@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.6.2] - 2026-12-15
+
 ### Added
 - **Easier tag pushing**: the **Create tag** dialog now has an **Also push tag to origin** checkbox (remembered across restarts, changing the action button to **Create & Push**), and right-clicking any tagged commit on the commit graph lists **Push tag \<name\>** directly in the context menu. Both push via explicit `refs/tags/<name>` refspecs.
 
@@ -90,7 +92,8 @@ First public release.
 - Native menus, an Input Method Editor (IME) friendly text field, and a dark theme.
 - Prebuilt packages for macOS (universal), Linux (x86_64, arm64) and Windows (x86_64, arm64).
 
-[Unreleased]: https://github.com/Vincent-Shih/braid/compare/v0.6.1...HEAD
+[Unreleased]: https://github.com/Vincent-Shih/braid/compare/v0.6.2...HEAD
+[0.6.2]: https://github.com/Vincent-Shih/braid/compare/v0.6.1...v0.6.2
 [0.6.1]: https://github.com/Vincent-Shih/braid/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/Vincent-Shih/braid/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/Vincent-Shih/braid/compare/v0.4.0...v0.5.0
