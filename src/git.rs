@@ -946,7 +946,7 @@ pub enum Op {
     CherryPick { hash: String, merge: bool },
     Revert { hash: String, merge: bool },
     Reset { hash: String, mode: ResetMode },
-    CreateTag { name: String, at: String },
+    CreateTag { name: String, at: String, push_remote: Option<String> },
     DeleteTag(String),
     StashPush(String),
     StashPop(String),
@@ -990,7 +990,8 @@ impl Op {
             Op::Reset { hash, mode } => {
                 format!("Reset ({mode:?}) to {}", &hash[..hash.len().min(7)]).to_lowercase()
             }
-            Op::CreateTag { name, .. } => format!("Create tag {name}"),
+            Op::CreateTag { name, push_remote: Some(_), .. } => format!("Create & push tag {name}"),
+            Op::CreateTag { name, push_remote: None, .. } => format!("Create tag {name}"),
             Op::DeleteTag(n) => format!("Delete tag {n}"),
             Op::StashPush(_) => "Stash changes".into(),
             Op::StashPop(_) => "Pop stash".into(),
@@ -1038,7 +1039,15 @@ impl Op {
                 };
                 g(&["reset", m, hash])
             }
-            Op::CreateTag { name, at } => g(&["tag", name, at]),
+            Op::CreateTag { name, at, push_remote } => {
+                let out = g(&["tag", name, at])?;
+                if let Some(remote) = push_remote {
+                    let refspec = format!("refs/tags/{name}");
+                    g(&["push", remote, &refspec])
+                } else {
+                    Ok(out)
+                }
+            }
             Op::DeleteTag(n) => g(&["tag", "-d", n]),
             Op::StashPush(msg) => {
                 if msg.trim().is_empty() {
@@ -1059,7 +1068,10 @@ impl Op {
                     g(&["push", remote, branch])
                 }
             }
-            Op::PushTag { remote, name } => g(&["push", remote, name]),
+            Op::PushTag { remote, name } => {
+                let refspec = format!("refs/tags/{name}");
+                g(&["push", remote, &refspec])
+            }
             Op::Stage(paths) => {
                 let mut a = vec!["add", "-A", "--"];
                 a.extend(paths.iter().map(String::as_str));
@@ -1443,7 +1455,7 @@ mod tests {
             .execute(&loc)
             .unwrap();
         Op::Merge("feat".into()).execute(&loc).unwrap();
-        Op::CreateTag { name: "v1".into(), at: "HEAD".into() }.execute(&loc).unwrap();
+        Op::CreateTag { name: "v1".into(), at: "HEAD".into(), push_remote: None }.execute(&loc).unwrap();
 
         let s = load_snapshot(&loc).unwrap();
         assert_eq!(s.head_branch.as_deref(), Some("main"));

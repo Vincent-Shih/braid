@@ -20,7 +20,7 @@
 ## 功能
 
 - **看得懂的提交圖**：彩色分線、流暢的合併曲線，以及玻璃質感的徽章，標示本機分支、遠端、標籤與 `HEAD`。主幹固定在第一條線，合併提交會變淡，分支與它的遠端副本合併成同一個徽章，標題列上還可一鍵切換 **Date（時間排序）／Topo（拓撲分組）** 並自動記住偏好設定。
-- **日常 Git 一鍵完成**：fetch、pull、push、checkout（包含遠端分支與單一提交）、建立與刪除分支和標籤、merge、rebase、cherry-pick、revert、reset、stash、stage、unstage、discard，以及可多行說明與 amend 的 commit。
+- **日常 Git 一鍵完成**：fetch、pull、push、checkout（包含遠端分支與單一提交）、建立與刪除分支和標籤（建立標籤可一步勾選 **Create & Push**，也可對圖上有標籤的提交直接右鍵 **Push tag**）、merge、rebase、cherry-pick、revert、reset、stash、stage、unstage、discard，以及可多行說明與 amend 的 commit。
 - **在程式內解決合併衝突**：*我方*與*對方*並排顯示。可選用任一邊、兩邊都要、兩邊反序，或手動編輯結果，一鍵加入暫存，再對 merge、rebase、cherry-pick 或 revert 按*繼續*或*中止*。
 - **直接綁定 GitHub 與 GitLab 帳號**：可同時綁定 GitHub、`gitlab.com` 與多個自架 GitLab 伺服器，在同一個可搜尋清單中瀏覽所有儲存庫，並一次勾選多個同時 clone。支援透過瀏覽器登入（GitHub 可選擇只授權公開儲存庫），自架 GitLab 則可使用個人存取權杖（Personal Access Token）。權杖存放在系統鑰匙圈、絕不寫入 `.git/config`，之後每次 fetch、pull 與 push 都會自動使用對應的帳號。
 - **SSH 遠端**：從 `~/.ssh/config` 挑選主機、輸入即時過濾、伺服器要求時輸入密碼，接著瀏覽遠端資料夾，像本機一樣開啟儲存庫。

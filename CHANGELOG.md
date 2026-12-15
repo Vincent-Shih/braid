@@ -6,6 +6,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+- **Easier tag pushing**: the **Create tag** dialog now has an **Also push tag to origin** checkbox (remembered across restarts, changing the action button to **Create & Push**), and right-clicking any tagged commit on the commit graph lists **Push tag \<name\>** directly in the context menu. Both push via explicit `refs/tags/<name>` refspecs.
+
 ## [0.6.1] - 2026-12-15
 
 ### Added

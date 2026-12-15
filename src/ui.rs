@@ -2228,7 +2228,17 @@ impl RepoView {
         let danger = matches!(&p.kind, PromptKind::Confirm { .. });
         let is_open_path = matches!(&p.kind, PromptKind::OpenRemote);
         let is_clone = matches!(&p.kind, PromptKind::Clone);
+        let tag_remote = if matches!(&p.kind, PromptKind::NewTag { .. }) {
+            self.snap.as_ref().and_then(|s| s.remotes.first().cloned())
+        } else {
+            None
+        };
         let multi = is_clone && !self.clone_multi.is_empty();
+        let ok_label = if tag_remote.is_some() && self.push_tag_on_create {
+            "Create & Push".to_string()
+        } else {
+            p.ok_label.clone()
+        };
         let clone_preview = if is_clone {
             let name = git::repo_name_from_url(&crate::picker::halfwidth(self.prompt_input.read(cx).text()));
             let dir = crate::picker::halfwidth(self.clone_dest_input.read(cx).text().trim());
@@ -2254,7 +2264,7 @@ impl RepoView {
             .text_color(rgb(0xffffff))
             .bg(if danger { theme::red() } else { theme::accent() })
             .hover(|s| s.opacity(0.88))
-            .child(p.ok_label.clone());
+            .child(ok_label);
         ok = ok.on_click(cx.listener(|this, _, w, cx| this.submit_prompt(w, cx)));
 
         let _ = git::LOG_LIMIT;
@@ -2287,6 +2297,36 @@ impl RepoView {
                             Some(t) => d.child(div().text_color(theme::dim()).child(t)),
                             None => d
                                 .when(!multi, |d| d.child(self.prompt_input.clone()))
+                                .when_some(tag_remote, |d, remote| {
+                                    let checked = self.push_tag_on_create;
+                                    d.child(
+                                        div()
+                                            .id("tag-push-toggle")
+                                            .flex()
+                                            .items_center()
+                                            .gap_2()
+                                            .cursor_pointer()
+                                            .text_size(px(12.))
+                                            .text_color(theme::dim())
+                                            .on_click(cx.listener(|this, _, _, cx| this.toggle_push_tag_on_create(cx)))
+                                            .child(
+                                                div()
+                                                    .w(px(14.))
+                                                    .h(px(14.))
+                                                    .rounded_sm()
+                                                    .border_1()
+                                                    .border_color(if checked { theme::accent() } else { theme::faint() })
+                                                    .when(checked, |d| d.bg(theme::accent()))
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .text_size(px(10.))
+                                                    .text_color(rgb(0xffffff))
+                                                    .child(if checked { "✓" } else { "" }),
+                                            )
+                                            .child(format!("Also push tag to {remote}")),
+                                    )
+                                })
                                 .when(multi, |d| {
                                     let names = crate::app::clone_folder_names(&self.clone_multi);
                                     let shown = names.iter().take(6).cloned().collect::<Vec<_>>().join(", ");

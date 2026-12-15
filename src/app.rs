@@ -10,7 +10,7 @@ use gpui::{
     ScrollStrategy, Subscription, Task, UniformListScrollHandle, Window, actions,
 };
 
-use crate::git::{self, ChangedFile, Loc, CommitDetail, DiffLine, DiffTarget, GraphOrder, Op, ResetMode, Snapshot, WIP};
+use crate::git::{self, ChangedFile, Loc, CommitDetail, DiffLine, DiffTarget, GraphOrder, Op, RefKind, ResetMode, Snapshot, WIP};
 use crate::conflict::{self, Choice, Segment};
 use crate::find::{FindState, MatchTarget};
 use crate::graph::{self, GraphRow};
@@ -129,6 +129,7 @@ pub struct RepoView {
     pub sidebar_filter: String,
     pub picker: Option<Picker>,
     pub amend: bool,
+    pub push_tag_on_create: bool,
     pub prompt: Option<Prompt>,
     pub menu: Option<Menu>,
     pub toast: Option<Toast>,
@@ -258,6 +259,7 @@ impl RepoView {
             sidebar_filter: String::new(),
             picker: None,
             amend: false,
+            push_tag_on_create: load_push_tag_pref(),
             prompt: None,
             menu: None,
             toast: None,
@@ -1176,7 +1178,12 @@ impl RepoView {
                     self.prompt = Some(Prompt { kind: PromptKind::NewTag { at }, ..p });
                     return;
                 }
-                self.exec_op(Op::CreateTag { name: text, at }, window, cx)
+                let push_remote = if self.push_tag_on_create {
+                    self.snap.as_ref().and_then(|s| s.remotes.first().cloned())
+                } else {
+                    None
+                };
+                self.exec_op(Op::CreateTag { name: text, at, push_remote }, window, cx)
             }
             PromptKind::Stash => self.exec_op(Op::StashPush(text), window, cx),
             PromptKind::OpenRemote => {
@@ -1210,6 +1217,12 @@ impl RepoView {
             }
             PromptKind::Confirm { op, .. } => self.exec_op(op, window, cx),
         }
+        cx.notify();
+    }
+
+    pub fn toggle_push_tag_on_create(&mut self, cx: &mut Context<Self>) {
+        self.push_tag_on_create = !self.push_tag_on_create;
+        save_push_tag_pref(self.push_tag_on_create);
         cx.notify();
     }
 
@@ -1391,6 +1404,16 @@ impl RepoView {
             MenuItem::new("Checkout this commit (detached)", MenuAction::Run(Op::CheckoutDetached(h.clone()))),
             MenuItem::new("Create branch here…", MenuAction::Prompt(PromptKind::NewBranch { at: h.clone() }, "Create branch".into(), "Create".into(), "Branch name".into())),
             MenuItem::new("Create tag here…", MenuAction::Prompt(PromptKind::NewTag { at: h.clone() }, "Create tag".into(), "Create".into(), "Tag name".into())),
+        ];
+        if let Some(remote) = snap.remotes.first() {
+            for r in c.refs.iter().filter(|r| r.kind == RefKind::Tag) {
+                v.push(MenuItem::new(
+                    format!("Push tag {}", r.name),
+                    MenuAction::Run(Op::PushTag { remote: remote.clone(), name: r.name.clone() }),
+                ));
+            }
+        }
+        v.extend([
             MenuItem::sep(),
             MenuItem::new("Cherry-pick commit", MenuAction::Run(Op::CherryPick { hash: h.clone(), merge })),
             MenuItem::new("Revert commit", MenuAction::Run(Op::Revert { hash: h.clone(), merge })),
@@ -1399,7 +1422,7 @@ impl RepoView {
                 MenuAction::Run(Op::Merge(h.clone())),
             ),
             MenuItem::sep(),
-        ];
+        ]);
         let target = cur.unwrap_or_else(|| "HEAD".into());
         v.push(MenuItem::new(format!("Reset {target} to here — soft"), MenuAction::Run(Op::Reset { hash: h.clone(), mode: ResetMode::Soft })));
         v.push(MenuItem::new(format!("Reset {target} to here — mixed"), MenuAction::Run(Op::Reset { hash: h.clone(), mode: ResetMode::Mixed })));
@@ -1464,6 +1487,21 @@ impl RepoView {
             MenuItem::new("Pop stash", MenuAction::Run(Op::StashPop(name.into()))),
             MenuItem::new("Drop stash", MenuAction::Run(Op::StashDrop(name.into()))),
         ]
+    }
+}
+
+fn load_push_tag_pref() -> bool {
+    remote::config_dir()
+        .map(|d| d.join("push_tag_on_create"))
+        .and_then(|f| std::fs::read_to_string(f).ok())
+        .map(|s| s.trim() != "0")
+        .unwrap_or(true)
+}
+
+fn save_push_tag_pref(push: bool) {
+    if let Some(d) = remote::config_dir() {
+        let _ = std::fs::create_dir_all(&d);
+        let _ = std::fs::write(d.join("push_tag_on_create"), if push { "1\n" } else { "0\n" });
     }
 }
 
