@@ -6,6 +6,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.6.3] - 2026-12-17
+
+### Added
+- **Saved SSH hosts & custom display names**: connecting to any SSH host (including ad-hoc `user@ip` addresses) automatically saves it to `~/.config/braid/ssh_hosts.json` along with the last repository folder you used, so next time you can click the host and jump straight to your repositories. Click **Rename** in the host list (or **Name host** / **Rename** while browsing) to give any host a friendly display name that also appears on tab badges and window titles, or click `×` to remove a saved host.
+- **Multi-select SSH repositories**: while browsing a remote host, click or press `Enter` on *git repo* folders to tick multiple repositories (even across folders or hosts), then click **Open N repos** or press `Ctrl/⌘ + Enter` to open them all in tabs at once. Double-click any repository to open it immediately.
+
 ## [0.6.2] - 2026-12-15
 
 ### Added
@@ -92,7 +98,8 @@ First public release.
 - Native menus, an Input Method Editor (IME) friendly text field, and a dark theme.
 - Prebuilt packages for macOS (universal), Linux (x86_64, arm64) and Windows (x86_64, arm64).
 
-[Unreleased]: https://github.com/Vincent-Shih/braid/compare/v0.6.2...HEAD
+[Unreleased]: https://github.com/Vincent-Shih/braid/compare/v0.6.3...HEAD
+[0.6.3]: https://github.com/Vincent-Shih/braid/compare/v0.6.2...v0.6.3
 [0.6.2]: https://github.com/Vincent-Shih/braid/compare/v0.6.1...v0.6.2
 [0.6.1]: https://github.com/Vincent-Shih/braid/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/Vincent-Shih/braid/compare/v0.5.0...v0.6.0
