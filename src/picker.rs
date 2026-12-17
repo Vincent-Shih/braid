@@ -6,14 +6,16 @@ use gpui::{App, ClipboardItem, Context, Focusable, Window};
 use crate::accounts::{self, Account, DeviceCode, Provider, RepoEntry};
 use crate::app::{RepoEvent, RepoView};
 use crate::git::Loc;
-use crate::remote::{self, ConnectError, Listing};
+use crate::remote::{self, ConnectError, Listing, SavedHost};
 
 #[derive(Clone)]
 pub enum Stage {
     Hosts,
-    Connecting { host: String, then: Option<Loc> },
+    Connecting { host: String },
     Password { host: String, then: Option<Loc>, error: Option<String> },
     Browse { host: String, listing: Option<Listing>, error: Option<String> },
+    /// Giving a friendly display name to an SSH host.
+    RenameHost { target: String, return_to: Box<Stage> },
     /// Repositories of every linked account, merged into one searchable list.
     Repos,
     /// Waiting for the user to approve the code on the provider's website.
@@ -37,13 +39,18 @@ pub struct Cloud {
     pub loading: Vec<String>,
 }
 
+const HOSTS_PLACEHOLDER: &str = "Search SSH hosts, or type user@host / a path…";
+const BROWSE_PLACEHOLDER: &str = "Type to filter folders, or a path starting with / or ~";
 const REPO_PLACEHOLDER: &str = "Search your repositories by name or description…";
 
 pub struct Picker {
     pub stage: Stage,
     pub selected: usize,
+    pub saved_hosts: Vec<SavedHost>,
     pub hosts: Vec<String>,
     pub recents: Vec<Loc>,
+    /// Remote repositories ticked for opening in `Stage::Browse`.
+    pub checked_remote: Vec<Loc>,
     seq: u64,
     pub cloud: Cloud,
 }
@@ -51,7 +58,7 @@ pub struct Picker {
 #[derive(Clone)]
 pub enum Item {
     Recent(Loc),
-    Host(String),
+    Host { target: String, saved: bool },
     Connect(String),
     OpenLoc(Loc),
     Local(String),
@@ -96,11 +103,11 @@ fn parent_of(p: &str) -> String {
     }
 }
 
-fn join(p: &str, name: &str) -> String {
+pub fn join_remote(p: &str, name: &str) -> String {
     if p.ends_with('/') { format!("{p}{name}") } else { format!("{p}/{name}") }
 }
 
-fn remote_loc(host: &str, path: &str) -> Loc {
+pub fn remote_loc(host: &str, path: &str) -> Loc {
     Loc { host: Some(host.to_string()), path: std::path::PathBuf::from(path) }
 }
 
@@ -111,12 +118,14 @@ impl RepoView {
         self.picker = Some(Picker {
             stage: Stage::Hosts,
             selected: 0,
+            saved_hosts: remote::saved_hosts(),
             hosts: remote::ssh_config_hosts(),
             recents: remote::recent(),
+            checked_remote: Vec::new(),
             seq: 0,
             cloud: Cloud::default(),
         });
-        self.enter_filter_mode("Search SSH hosts, or type user@host / a path…", false, window, cx);
+        self.enter_filter_mode(HOSTS_PLACEHOLDER, false, window, cx);
     }
 
     fn enter_filter_mode(&mut self, placeholder: &str, secret: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -137,10 +146,26 @@ impl RepoView {
         cx.notify();
     }
 
+    fn restore_stage_input(&mut self, stage: &Stage, window: &mut Window, cx: &mut Context<Self>) {
+        match stage {
+            Stage::Hosts => self.enter_filter_mode(HOSTS_PLACEHOLDER, false, window, cx),
+            Stage::Browse { .. } => self.enter_filter_mode(BROWSE_PLACEHOLDER, false, window, cx),
+            Stage::Repos => self.enter_filter_mode(REPO_PLACEHOLDER, false, window, cx),
+            _ => {}
+        }
+        self.picker_filter_changed(cx);
+    }
+
     /// Esc: step back one stage, or close from the first one.
     pub fn picker_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.picker.as_ref().map(|p| p.stage.clone()) {
             Some(Stage::Hosts) | Some(Stage::Repos) | None => self.close_picker(window, cx),
+            Some(Stage::RenameHost { return_to, .. }) => {
+                if let Some(p) = self.picker.as_mut() {
+                    p.stage = *return_to.clone();
+                }
+                self.restore_stage_input(&return_to, window, cx);
+            }
             Some(Stage::GitLabHost) | Some(Stage::GitLabToken { .. }) => {
                 if let Some(p) = self.picker.as_mut() {
                     p.stage = Stage::Repos;
@@ -161,11 +186,58 @@ impl RepoView {
             Some(_) => {
                 if let Some(p) = self.picker.as_mut() {
                     p.stage = Stage::Hosts;
+                    p.saved_hosts = remote::saved_hosts();
+                    p.recents = remote::recent();
                     p.seq += 1;
                 }
-                self.enter_filter_mode("Search SSH hosts, or type user@host / a path…", false, window, cx);
+                self.enter_filter_mode(HOSTS_PLACEHOLDER, false, window, cx);
+                self.picker_filter_changed(cx);
             }
         }
+    }
+
+    pub fn picker_start_rename(&mut self, target: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(current_stage) = self.picker.as_ref().map(|p| p.stage.clone()) else { return };
+        let existing_name = self
+            .picker
+            .as_ref()
+            .and_then(|p| p.saved_hosts.iter().find(|h| h.target == target))
+            .map(|h| h.name.clone())
+            .unwrap_or_default();
+        if let Some(p) = self.picker.as_mut() {
+            p.stage = Stage::RenameHost { target: target.clone(), return_to: Box::new(current_stage) };
+        }
+        let ph = format!("Display name for {target} (leave empty to clear)");
+        let input = self.prompt_input.clone();
+        input.update(cx, |i, cx| {
+            i.set_placeholder(&ph, cx);
+            i.set_text(&existing_name, window, cx);
+            i.select_all_text(window, cx);
+        });
+        let h = input.focus_handle(cx);
+        window.focus(&h, cx);
+        cx.notify();
+    }
+
+    pub fn picker_submit_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Stage::RenameHost { target, return_to }) = self.picker.as_ref().map(|p| p.stage.clone()) else {
+            return;
+        };
+        let new_name = self.prompt_input.read(cx).text().trim().to_string();
+        remote::rename_host(&target, &new_name);
+        if let Some(p) = self.picker.as_mut() {
+            p.saved_hosts = remote::saved_hosts();
+            p.stage = *return_to.clone();
+        }
+        self.restore_stage_input(&return_to, window, cx);
+    }
+
+    pub fn picker_remove_saved_host(&mut self, target: String, cx: &mut Context<Self>) {
+        remote::remove_saved_host(&target);
+        if let Some(p) = self.picker.as_mut() {
+            p.saved_hosts = remote::saved_hosts();
+        }
+        self.picker_filter_changed(cx);
     }
 
     pub fn picker_filter_changed(&mut self, cx: &mut Context<Self>) {
@@ -191,16 +263,59 @@ impl RepoView {
                         rows.push(row(Item::Local(text.clone()), format!("Open local folder {text}"), "this computer"));
                     }
                 }
-                for l in p.recents.iter().filter(|l| l.display().to_lowercase().contains(&q)) {
-                    let mut r = row(Item::Recent(l.clone()), l.display(), "recent");
+                for h in p.saved_hosts.iter().filter(|h| {
+                    q.is_empty() || h.target.to_lowercase().contains(&q) || h.name.to_lowercase().contains(&q)
+                }) {
+                    let title = h.label().to_string();
+                    let detail = if h.has_custom_name() {
+                        match h.last_dir.as_deref() {
+                            Some(dir) => format!("{}  ·  {dir}", h.target),
+                            None => h.target.clone(),
+                        }
+                    } else {
+                        h.last_dir.clone().unwrap_or_else(|| "SSH host — browse folders".into())
+                    };
+                    let mut r = row(Item::Host { target: h.target.clone(), saved: true }, title, detail);
+                    r.badge = Some("saved");
+                    rows.push(r);
+                }
+                for h in p.hosts.iter().filter(|h| {
+                    !p.saved_hosts.iter().any(|s| s.target == **h) && h.to_lowercase().contains(&q)
+                }) {
+                    let mut r = row(Item::Host { target: h.clone(), saved: false }, h.clone(), "browse folders");
+                    r.badge = Some("ssh config");
+                    rows.push(r);
+                }
+                for l in p.recents.iter().filter(|l| {
+                    if q.is_empty() {
+                        return true;
+                    }
+                    if l.display().to_lowercase().contains(&q) {
+                        return true;
+                    }
+                    l.host
+                        .as_deref()
+                        .map(|h| remote::host_display_name(h).to_lowercase().contains(&q))
+                        .unwrap_or(false)
+                }) {
+                    let (title, detail) = match l.host.as_deref() {
+                        Some(h) => {
+                            let label = remote::host_display_name(h);
+                            if label != h {
+                                (format!("{label}:{}", l.path.display()), h.to_string())
+                            } else {
+                                (l.display(), "recent".into())
+                            }
+                        }
+                        None => (l.display(), "recent".into()),
+                    };
+                    let mut r = row(Item::Recent(l.clone()), title, detail);
                     r.badge = Some("recent");
                     rows.push(r);
                 }
-                for h in p.hosts.iter().filter(|h| h.to_lowercase().contains(&q)) {
-                    rows.push(row(Item::Host(h.clone()), h.clone(), "SSH host — browse folders"));
-                }
                 let looks_like_path = text.starts_with(['/', '~']) || text.contains(['/', '\\', ':']);
-                if !text.is_empty() && !looks_like_path && !p.hosts.iter().any(|h| *h == text) {
+                let known = p.saved_hosts.iter().any(|h| h.target == text) || p.hosts.iter().any(|h| *h == text);
+                if !text.is_empty() && !looks_like_path && !known {
                     rows.push(row(Item::Connect(text.clone()), format!("Connect to {text}"), "new SSH host"));
                 }
             }
@@ -259,7 +374,7 @@ impl RepoView {
                     sign_outs(&mut rows);
                 }
             }
-            Stage::Browse { listing: Some(l), .. } => {
+            Stage::Browse { host, listing: Some(l), .. } => {
                 if text.starts_with(['/', '~']) {
                     rows.push(row(Item::GoTo(text.clone()), format!("Go to {text}"), "type a path and press Enter"));
                 } else {
@@ -269,8 +384,13 @@ impl RepoView {
                     for d in l.dirs.iter().filter(|d| d.name.to_lowercase().contains(&q)) {
                         let mut r = row(Item::Dir { name: d.name.clone(), is_repo: d.is_repo }, d.name.clone(), "");
                         if d.is_repo {
+                            let loc = remote_loc(host, &join_remote(&l.path, &d.name));
                             r.badge = Some("git repo");
-                            r.detail = "Enter to open".into();
+                            r.detail = if p.checked_remote.contains(&loc) {
+                                "selected".into()
+                            } else {
+                                "click to select  ·  double-click to open".into()
+                            };
                         }
                         rows.push(r);
                     }
@@ -291,9 +411,36 @@ impl RepoView {
         cx.notify();
     }
 
+    /// Click on a picker row; double-clicking a remote git repository opens it immediately.
+    pub fn picker_click_row(&mut self, ix: usize, click_count: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(p) = self.picker.as_mut() {
+            p.selected = ix;
+        }
+        if click_count >= 2 {
+            let rows = self.picker_rows(cx);
+            if let (Some(Stage::Browse { host, listing: Some(l), .. }), Some(Row { item: Item::Dir { name, is_repo: true }, .. })) =
+                (self.picker.as_ref().map(|p| p.stage.clone()), rows.get(ix).cloned())
+            {
+                let loc = remote_loc(&host, &join_remote(&l.path, &name));
+                if let Some(p) = self.picker.as_mut() {
+                    if !p.checked_remote.contains(&loc) {
+                        p.checked_remote.push(loc);
+                    }
+                }
+                self.picker_open_selected_remote(window, cx);
+                return;
+            }
+        }
+        self.picker_accept(window, cx);
+    }
+
     /// Enter in the filter box.
     pub fn picker_accept(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(stage) = self.picker.as_ref().map(|p| p.stage.clone()) else { return };
+        if matches!(stage, Stage::RenameHost { .. }) {
+            self.picker_submit_rename(window, cx);
+            return;
+        }
         if matches!(stage, Stage::GitLabHost) {
             self.picker_gitlab_host(window, cx);
             return;
@@ -306,7 +453,7 @@ impl RepoView {
                 let host = l.host.clone().unwrap_or_default();
                 self.picker_connect(host, Some(l), window, cx);
             }
-            (_, Item::Host(h)) | (_, Item::Connect(h)) => self.picker_connect(h, None, window, cx),
+            (_, Item::Host { target, .. }) | (_, Item::Connect(target)) => self.picker_connect(target, None, window, cx),
             (_, Item::Local(path)) => {
                 let p = match path.strip_prefix('~') {
                     Some(rest) => {
@@ -322,17 +469,17 @@ impl RepoView {
                 }
             }
             (Stage::Browse { host, listing: Some(l), .. }, Item::Parent) => {
-                self.picker_browse(host, parent_of(&l.path), window, cx)
+                self.picker_browse(host, parent_of(&l.path), None, window, cx)
             }
             (Stage::Browse { host, listing: Some(l), .. }, Item::Dir { name, is_repo }) => {
-                let path = join(&l.path, &name);
+                let path = join_remote(&l.path, &name);
                 if is_repo {
-                    self.picker_open(remote_loc(&host, &path), window, cx);
+                    self.picker_toggle_remote(remote_loc(&host, &path), cx);
                 } else {
-                    self.picker_browse(host, path, window, cx);
+                    self.picker_browse(host, path, None, window, cx);
                 }
             }
-            (Stage::Browse { host, .. }, Item::GoTo(p)) => self.picker_browse(host, p, window, cx),
+            (Stage::Browse { host, .. }, Item::GoTo(p)) => self.picker_browse(host, p, None, window, cx),
             (_, Item::Repo(r)) => self.picker_toggle_repo(&r, cx),
             (_, Item::AddAccount(prov, private)) => self.picker_sign_in(prov, private, window, cx),
             (_, Item::AddToken(_)) => {
@@ -351,21 +498,81 @@ impl RepoView {
         }
     }
 
-    /// ⌘/Ctrl+Enter while browsing: open the folder being shown.
-    pub fn picker_open_here(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if matches!(self.picker.as_ref().map(|p| &p.stage), Some(Stage::Repos)) {
-            self.picker_clone_selected(window, cx);
+    fn picker_toggle_remote(&mut self, loc: Loc, cx: &mut Context<Self>) {
+        if let Some(p) = self.picker.as_mut() {
+            match p.checked_remote.iter().position(|x| *x == loc) {
+                Some(i) => {
+                    p.checked_remote.remove(i);
+                }
+                None => p.checked_remote.push(loc),
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn picker_clear_checked_remote(&mut self, cx: &mut Context<Self>) {
+        if let Some(p) = self.picker.as_mut() {
+            p.checked_remote.clear();
+        }
+        cx.notify();
+    }
+
+    /// Open all ticked remote repositories (or, if none is ticked, the highlighted repo / current folder).
+    pub fn picker_open_selected_remote(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let checked = self.picker.as_ref().map(|p| p.checked_remote.clone()).unwrap_or_default();
+        if !checked.is_empty() {
+            self.picker_open_many(checked, window, cx);
             return;
         }
+        let rows = self.picker_rows(cx);
+        let sel = self.picker.as_ref().map_or(0, |p| p.selected);
+        if let Some(Stage::Browse { host, listing: Some(l), .. }) = self.picker.as_ref().map(|p| p.stage.clone()) {
+            if let Some(Row { item: Item::Dir { name, is_repo: true }, .. }) = rows.get(sel) {
+                self.picker_open(remote_loc(&host, &join_remote(&l.path, name)), window, cx);
+            } else {
+                self.picker_open(remote_loc(&host, &l.path), window, cx);
+            }
+        }
+    }
+
+    /// Open the directory currently shown in `Stage::Browse`.
+    pub fn picker_open_current_dir(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(Stage::Browse { host, listing: Some(l), .. }) = self.picker.as_ref().map(|p| p.stage.clone()) {
             self.picker_open(remote_loc(&host, &l.path), window, cx);
         }
     }
 
+    /// ⌘/Ctrl+Enter while browsing or picking cloud repos.
+    pub fn picker_open_here(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.picker.as_ref().map(|p| &p.stage) {
+            Some(Stage::Repos) => self.picker_clone_selected(window, cx),
+            Some(Stage::RenameHost { .. }) => self.picker_submit_rename(window, cx),
+            Some(Stage::Browse { .. }) | Some(Stage::Hosts) => self.picker_open_selected_remote(window, cx),
+            _ => {}
+        }
+    }
+
     fn picker_open(&mut self, loc: Loc, window: &mut Window, cx: &mut Context<Self>) {
-        remote::push_recent(&loc);
+        self.picker_open_many(vec![loc], window, cx);
+    }
+
+    fn picker_open_many(&mut self, locs: Vec<Loc>, window: &mut Window, cx: &mut Context<Self>) {
+        if locs.is_empty() {
+            return;
+        }
+        for loc in &locs {
+            remote::push_recent(loc);
+            if let Some(host) = loc.host.as_deref() {
+                let parent = remote::remote_parent_dir(&loc.path.to_string_lossy());
+                remote::remember_host(host, Some(&parent));
+            }
+        }
         self.close_picker(window, cx);
-        cx.emit(RepoEvent::OpenInNewTab(loc));
+        if locs.len() == 1 {
+            cx.emit(RepoEvent::OpenInNewTab(locs.into_iter().next().unwrap()));
+        } else {
+            cx.emit(RepoEvent::OpenMany(locs));
+        }
     }
 
     fn next_seq(&mut self) -> u64 {
@@ -377,7 +584,7 @@ impl RepoView {
     fn picker_connect(&mut self, host: String, then: Option<Loc>, window: &mut Window, cx: &mut Context<Self>) {
         let seq = self.next_seq();
         if let Some(p) = self.picker.as_mut() {
-            p.stage = Stage::Connecting { host: host.clone(), then: then.clone() };
+            p.stage = Stage::Connecting { host: host.clone() };
         }
         cx.notify();
         let h = host.clone();
@@ -390,18 +597,31 @@ impl RepoView {
                     return;
                 }
                 match res {
-                    Ok(home) => match then {
-                        Some(loc) => this.picker_open(loc, window, cx),
-                        None => this.picker_browse(host, home, window, cx),
-                    },
+                    Ok(home) => {
+                        remote::remember_host(&host, None);
+                        if let Some(p) = this.picker.as_mut() {
+                            p.saved_hosts = remote::saved_hosts();
+                        }
+                        match then {
+                            Some(loc) => this.picker_open(loc, window, cx),
+                            None => {
+                                let last_dir = remote::host_last_dir(&host);
+                                let (start, fallback) = match last_dir {
+                                    Some(dir) if dir != home => (dir, Some(home)),
+                                    _ => (home, None),
+                                };
+                                this.picker_browse(host, start, fallback, window, cx);
+                            }
+                        }
+                    }
                     Err(ConnectError::NeedsPassword) => this.picker_ask_password(host, then, None, window, cx),
                     Err(ConnectError::Failed(msg)) => {
                         if msg.contains("Wrong password") {
                             this.picker_ask_password(host, then, Some(msg), window, cx);
                         } else if let Some(p) = this.picker.as_mut() {
                             p.stage = Stage::Hosts;
-                            this.show_toast(format!("{host}: {msg}"), true, cx);
-                            this.enter_filter_mode("Search SSH hosts, or type user@host / a path…", false, window, cx);
+                            this.show_toast(format!("{}: {msg}", remote::host_display_name(&host)), true, cx);
+                            this.enter_filter_mode(HOSTS_PLACEHOLDER, false, window, cx);
                         }
                     }
                 }
@@ -432,7 +652,14 @@ impl RepoView {
         self.picker_connect(host, then, window, cx);
     }
 
-    fn picker_browse(&mut self, host: String, path: String, window: &mut Window, cx: &mut Context<Self>) {
+    fn picker_browse(
+        &mut self,
+        host: String,
+        path: String,
+        fallback: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let seq = self.next_seq();
         // Keep showing the previous listing (dimmed) while the next one loads.
         let prev = match self.picker.as_ref().map(|p| &p.stage) {
@@ -442,31 +669,49 @@ impl RepoView {
         if let Some(p) = self.picker.as_mut() {
             p.stage = Stage::Browse { host: host.clone(), listing: prev, error: None };
         }
-        self.enter_filter_mode("Type to filter folders, or a path starting with / or ~", false, window, cx);
+        self.enter_filter_mode(BROWSE_PLACEHOLDER, false, window, cx);
         let (h, pth) = (host.clone(), path);
         self.spawn_bg(
             window,
             cx,
-            move || remote::list_dir(&h, &pth),
+            move || match remote::list_dir(&h, &pth) {
+                Ok(l) => Ok(l),
+                Err(e) => match fallback {
+                    Some(fb) if fb != pth => remote::list_dir(&h, &fb),
+                    _ => Err(e),
+                },
+            },
             move |this, res, _window, cx| {
                 if this.picker.as_ref().map(|p| p.seq) != Some(seq) {
                     return;
                 }
+                let mut in_rename = false;
                 if let Some(p) = this.picker.as_mut() {
+                    let target_stage = match &mut p.stage {
+                        Stage::RenameHost { return_to, .. } if matches!(return_to.as_ref(), Stage::Browse { .. }) => {
+                            in_rename = true;
+                            return_to.as_mut()
+                        }
+                        other => other,
+                    };
                     match res {
                         Ok(l) => {
-                            p.stage = Stage::Browse { host, listing: Some(l), error: None };
+                            *target_stage = Stage::Browse { host, listing: Some(l), error: None };
                         }
                         Err(e) => {
-                            let listing = match &p.stage {
+                            let listing = match target_stage {
                                 Stage::Browse { listing, .. } => listing.clone(),
                                 _ => None,
                             };
-                            p.stage = Stage::Browse { host, listing, error: Some(e) };
+                            *target_stage = Stage::Browse { host, listing, error: Some(e) };
                         }
                     }
                 }
-                this.picker_filter_changed(cx);
+                if !in_rename {
+                    this.picker_filter_changed(cx);
+                } else {
+                    cx.notify();
+                }
             },
         );
     }
@@ -480,8 +725,10 @@ impl RepoView {
         self.picker = Some(Picker {
             stage: Stage::Repos,
             selected: 0,
+            saved_hosts: Vec::new(),
             hosts: Vec::new(),
             recents: Vec::new(),
+            checked_remote: Vec::new(),
             seq: 0,
             cloud: Cloud::default(),
         });

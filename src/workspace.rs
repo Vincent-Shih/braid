@@ -428,39 +428,63 @@ impl Workspace {
     }
 
     fn add_tab(&mut self, loc: Option<Loc>, window: &mut Window, cx: &mut Context<Self>) {
+        let view = self.push_tab(loc, window, cx);
+        let last = self.tabs.len() - 1;
+        let _ = view;
+        self.activate(last, window, cx);
+    }
+
+    fn push_tab(&mut self, loc: Option<Loc>, window: &mut Window, cx: &mut Context<Self>) -> Entity<RepoView> {
         let view = cx.new(|cx| RepoView::new(window, cx));
         let subs = vec![
             cx.subscribe_in(&view, window, |this, view, ev: &RepoEvent, window, cx| match ev {
                 RepoEvent::OpenInNewTab(loc) => this.open_loc(Some(view.clone()), loc.clone(), window, cx),
+                RepoEvent::OpenMany(locs) => this.open_locs(Some(view.clone()), locs.clone(), window, cx),
             }),
             cx.observe(&view, |_, _, cx| cx.notify()),
         ];
         if let Some(loc) = loc {
             view.update(cx, |v, cx| v.open(loc, window, cx));
         }
-        self.tabs.push(Tab { view, _subs: subs });
-        let last = self.tabs.len() - 1;
-        self.activate(last, window, cx);
+        self.tabs.push(Tab { view: view.clone(), _subs: subs });
+        view
     }
 
     /// Open `loc`, reusing an existing tab for the same repo or an empty tab when possible.
     fn open_loc(&mut self, from: Option<Entity<RepoView>>, loc: Loc, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(i) = self.tabs.iter().position(|t| {
-            let v = t.view.read(cx);
-            !v.is_blank() && v.loc().as_ref() == Some(&loc)
-        }) {
-            self.activate(i, window, cx);
-            return;
-        }
-        let reuse = from.or_else(|| (self.tabs.len() == 1).then(|| self.tabs[0].view.clone()));
-        if let Some(v) = reuse {
-            if v.read(cx).is_blank() {
-                v.update(cx, |v, cx| v.open(loc, window, cx));
-                self.save_session(window, cx);
-                return;
+        self.open_locs(from, vec![loc], window, cx);
+    }
+
+    /// Open one or more repositories, reusing already-open or blank tabs and saving the session once.
+    fn open_locs(&mut self, from: Option<Entity<RepoView>>, locs: Vec<Loc>, window: &mut Window, cx: &mut Context<Self>) {
+        let mut target_ix = None;
+        let mut reuse_candidate = from.or_else(|| (self.tabs.len() == 1).then(|| self.tabs[0].view.clone()));
+        for loc in locs {
+            if let Some(i) = self.tabs.iter().position(|t| {
+                let v = t.view.read(cx);
+                !v.is_blank() && v.loc().as_ref() == Some(&loc)
+            }) {
+                target_ix = Some(i);
+                continue;
             }
+            if let Some(v) = reuse_candidate.take() {
+                if v.read(cx).is_blank() {
+                    v.update(cx, |v, cx| v.open(loc, window, cx));
+                    if let Some(i) = self.tabs.iter().position(|t| t.view.entity_id() == v.entity_id()) {
+                        target_ix = Some(i);
+                    }
+                    continue;
+                }
+            }
+            self.push_tab(Some(loc), window, cx);
+            target_ix = Some(self.tabs.len() - 1);
         }
-        self.add_tab(Some(loc), window, cx);
+        if let Some(ix) = target_ix {
+            self.activate(ix, window, cx);
+        } else {
+            self.save_session(window, cx);
+            cx.notify();
+        }
     }
 
     fn activate(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {

@@ -82,6 +82,8 @@ pub struct DiffView {
 pub enum RepoEvent {
     /// The user asked to open another repository (local path or SSH address).
     OpenInNewTab(Loc),
+    /// The user asked to open multiple repositories at once.
+    OpenMany(Vec<Loc>),
 }
 
 impl gpui::EventEmitter<RepoEvent> for RepoView {}
@@ -338,7 +340,12 @@ impl RepoView {
     }
 
     pub fn host(&self) -> Option<String> {
-        self.snap.as_ref().and_then(|s| s.root.host.clone())
+        self.snap
+            .as_ref()
+            .map(|s| &s.root)
+            .or(self.requested.as_ref())
+            .and_then(|l| l.host.as_deref())
+            .map(remote::host_display_name)
     }
 
     pub fn loc(&self) -> Option<Loc> {
@@ -361,11 +368,13 @@ impl RepoView {
 
     pub fn window_title(&self) -> String {
         match &self.snap {
-            Some(s) => format!(
-                "{} — {}",
-                s.root.display(),
-                s.head_branch.clone().unwrap_or_else(|| "detached HEAD".into())
-            ),
+            Some(s) => {
+                let loc = match s.root.host.as_deref() {
+                    Some(h) => format!("{}:{}", remote::host_display_name(h), s.root.path.display()),
+                    None => s.root.display(),
+                };
+                format!("{loc} — {}", s.head_branch.clone().unwrap_or_else(|| "detached HEAD".into()))
+            }
             None => "Braid".into(),
         }
     }

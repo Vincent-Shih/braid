@@ -8,6 +8,25 @@ use std::sync::{LazyLock, Mutex};
 use crate::git::{self, Loc};
 
 static PASSWORDS: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(Default::default);
+static SAVED_HOSTS_CACHE: LazyLock<Mutex<Option<Vec<SavedHost>>>> = LazyLock::new(Default::default);
+
+/// An SSH host remembered by Braid, with an optional user-chosen display name and last browsed folder.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SavedHost {
+    pub target: String,
+    pub name: String,
+    pub last_dir: Option<String>,
+}
+
+impl SavedHost {
+    pub fn label(&self) -> &str {
+        if self.name.trim().is_empty() { &self.target } else { self.name.trim() }
+    }
+
+    pub fn has_custom_name(&self) -> bool {
+        !self.name.trim().is_empty()
+    }
+}
 
 /// Passwords live in memory only, for the lifetime of the process.
 pub fn set_password(host: &str, pw: &str) {
@@ -201,8 +220,191 @@ pub fn push_recent(loc: &Loc) {
     let _ = std::fs::write(f, all.iter().map(|l| l.display() + "\n").collect::<String>());
 }
 
+fn ssh_hosts_file() -> Option<PathBuf> {
+    config_dir().map(|d| d.join("ssh_hosts.json"))
+}
+
+/// Parent directory of a POSIX remote path (used to remember where repos live on an SSH host).
+pub fn remote_parent_dir(path: &str) -> String {
+    let t = path.trim_end_matches('/');
+    match t.rfind('/') {
+        Some(0) | None => "/".into(),
+        Some(i) => t[..i].to_string(),
+    }
+}
+
+fn parse_saved_hosts(text: &str) -> Vec<SavedHost> {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(text.trim()) else {
+        return Vec::new();
+    };
+    let Some(arr) = v["hosts"].as_array() else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for item in arr {
+        let Some(target) = item["target"].as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        if out.iter().any(|h: &SavedHost| h.target == target) {
+            continue;
+        }
+        let name = item["name"].as_str().unwrap_or("").trim().to_string();
+        let last_dir = item["last_dir"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+        out.push(SavedHost { target: target.to_string(), name, last_dir });
+    }
+    out
+}
+
+fn serialize_saved_hosts(hosts: &[SavedHost]) -> String {
+    let items: Vec<serde_json::Value> = hosts
+        .iter()
+        .map(|h| {
+            let mut obj = serde_json::json!({
+                "target": h.target,
+                "name": h.name,
+            });
+            if let Some(dir) = h.last_dir.as_deref().filter(|s| !s.is_empty()) {
+                obj["last_dir"] = serde_json::Value::String(dir.to_string());
+            }
+            obj
+        })
+        .collect();
+    serde_json::json!({ "hosts": items }).to_string() + "\n"
+}
+
+fn seed_hosts_from_recents(recents: &[Loc]) -> Vec<SavedHost> {
+    let mut out = Vec::new();
+    for loc in recents {
+        let Some(host) = loc.host.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        if out.iter().any(|h: &SavedHost| h.target == host) {
+            continue;
+        }
+        let path_str = loc.path.to_string_lossy();
+        let last_dir = (!path_str.is_empty()).then(|| remote_parent_dir(&path_str));
+        out.push(SavedHost { target: host.to_string(), name: String::new(), last_dir });
+    }
+    out
+}
+
+fn upsert_saved_host(hosts: &mut Vec<SavedHost>, target: &str, last_dir: Option<&str>) {
+    let target = target.trim();
+    if target.is_empty() {
+        return;
+    }
+    let clean_dir = last_dir.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+    let mut entry = match hosts.iter().position(|h| h.target == target) {
+        Some(i) => hosts.remove(i),
+        None => SavedHost { target: target.to_string(), name: String::new(), last_dir: None },
+    };
+    if let Some(dir) = clean_dir {
+        entry.last_dir = Some(dir);
+    }
+    hosts.insert(0, entry);
+    hosts.truncate(50);
+}
+
+fn rename_saved_host(hosts: &mut Vec<SavedHost>, target: &str, new_name: &str) {
+    let target = target.trim();
+    if target.is_empty() {
+        return;
+    }
+    let name = new_name.trim().to_string();
+    if let Some(entry) = hosts.iter_mut().find(|h| h.target == target) {
+        entry.name = name;
+    } else if !name.is_empty() {
+        hosts.insert(0, SavedHost { target: target.to_string(), name, last_dir: None });
+        hosts.truncate(50);
+    }
+}
+
+fn remove_saved_host_entry(hosts: &mut Vec<SavedHost>, target: &str) {
+    hosts.retain(|h| h.target != target);
+}
+
+fn load_saved_hosts_from_disk() -> Vec<SavedHost> {
+    let Some(f) = ssh_hosts_file() else {
+        return Vec::new();
+    };
+    match std::fs::read_to_string(&f) {
+        Ok(text) => parse_saved_hosts(&text),
+        Err(_) => seed_hosts_from_recents(&recent()),
+    }
+}
+
+fn write_saved_hosts(hosts: &[SavedHost]) {
+    if let Some(f) = ssh_hosts_file() {
+        if let Some(dir) = f.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let _ = std::fs::write(f, serialize_saved_hosts(hosts));
+    }
+    *SAVED_HOSTS_CACHE.lock().unwrap() = Some(hosts.to_vec());
+}
+
+/// Remembered SSH hosts in most-recently-used order (refreshes cache from disk).
+pub fn saved_hosts() -> Vec<SavedHost> {
+    let hosts = load_saved_hosts_from_disk();
+    *SAVED_HOSTS_CACHE.lock().unwrap() = Some(hosts.clone());
+    hosts
+}
+
+fn with_cached_hosts<R>(f: impl FnOnce(&[SavedHost]) -> R) -> R {
+    let mut guard = SAVED_HOSTS_CACHE.lock().unwrap();
+    if guard.is_none() {
+        *guard = Some(load_saved_hosts_from_disk());
+    }
+    f(guard.as_deref().unwrap_or(&[]))
+}
+
+/// Friendly display name for `target` if the user named it, otherwise `target` itself.
+pub fn host_display_name(target: &str) -> String {
+    with_cached_hosts(|hosts| {
+        hosts
+            .iter()
+            .find(|h| h.target == target && h.has_custom_name())
+            .map(|h| h.label().to_string())
+            .unwrap_or_else(|| target.to_string())
+    })
+}
+
+/// `"Name (target)"` when named, otherwise `"target"`.
+pub fn host_label_with_target(target: &str) -> String {
+    let display = host_display_name(target);
+    if display == target { display } else { format!("{display} ({target})") }
+}
+
+/// Last browsed / opened directory on `target`, if remembered.
+pub fn host_last_dir(target: &str) -> Option<String> {
+    with_cached_hosts(|hosts| hosts.iter().find(|h| h.target == target).and_then(|h| h.last_dir.clone()))
+}
+
+/// Record `target` as a saved SSH host (moving it to the top and optionally updating its last folder).
+pub fn remember_host(target: &str, last_dir: Option<&str>) {
+    let mut hosts = load_saved_hosts_from_disk();
+    upsert_saved_host(&mut hosts, target, last_dir);
+    write_saved_hosts(&hosts);
+}
+
+/// Set (or clear when empty) the friendly display name for `target`.
+pub fn rename_host(target: &str, new_name: &str) {
+    let mut hosts = load_saved_hosts_from_disk();
+    rename_saved_host(&mut hosts, target, new_name);
+    write_saved_hosts(&hosts);
+}
+
+/// Forget `target` from saved SSH hosts.
+pub fn remove_saved_host(target: &str) {
+    let mut hosts = load_saved_hosts_from_disk();
+    remove_saved_host_entry(&mut hosts, target);
+    write_saved_hosts(&hosts);
+}
+
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     /// BRAID_TEST_HOST=alias cargo test probe_real_host -- --ignored --nocapture
     #[test]
     #[ignore]
@@ -212,6 +414,76 @@ mod tests {
         println!("{:?}", super::connect(&host));
         let out = crate::git::ssh_output(&host, "true").unwrap();
         println!("code={:?} stderr={:?}", out.status.code(), String::from_utf8_lossy(&out.stderr));
+    }
+
+    #[test]
+    fn saved_hosts_round_trip_and_deduplicate() {
+        let hosts = vec![
+            SavedHost { target: "dev@10.0.0.5".into(), name: "公司開發機".into(), last_dir: Some("/srv/work".into()) },
+            SavedHost { target: "prod-box".into(), name: String::new(), last_dir: None },
+        ];
+        let json = serialize_saved_hosts(&hosts);
+        assert_eq!(parse_saved_hosts(&json), hosts);
+
+        // Duplicate targets and blank targets are ignored on parse.
+        let messy = r#"{"hosts":[{"target":" ","name":"bad"},{"target":"a@1.2.3.4","name":"A"},{"target":"a@1.2.3.4","name":"Dup"}]}"#;
+        assert_eq!(
+            parse_saved_hosts(messy),
+            vec![SavedHost { target: "a@1.2.3.4".into(), name: "A".into(), last_dir: None }]
+        );
+    }
+
+    #[test]
+    fn upsert_preserves_name_updates_last_dir_and_moves_to_front() {
+        let mut hosts = Vec::new();
+        upsert_saved_host(&mut hosts, "ubuntu@192.168.1.10", Some("/home/ubuntu/src"));
+        upsert_saved_host(&mut hosts, "root@10.0.0.2", None);
+        rename_saved_host(&mut hosts, "ubuntu@192.168.1.10", "Dev Server");
+        assert_eq!(hosts[0].target, "root@10.0.0.2");
+        assert_eq!(hosts[1].label(), "Dev Server");
+
+        // Reconnecting without a new last_dir keeps both the custom name and last_dir, and moves to front.
+        upsert_saved_host(&mut hosts, "ubuntu@192.168.1.10", None);
+        assert_eq!(hosts[0].target, "ubuntu@192.168.1.10");
+        assert_eq!(hosts[0].name, "Dev Server");
+        assert_eq!(hosts[0].last_dir.as_deref(), Some("/home/ubuntu/src"));
+
+        // Opening a repo in a new directory updates last_dir.
+        upsert_saved_host(&mut hosts, "ubuntu@192.168.1.10", Some("/srv/repos"));
+        assert_eq!(hosts[0].last_dir.as_deref(), Some("/srv/repos"));
+
+        // Clearing the name falls back to target as label.
+        rename_saved_host(&mut hosts, "ubuntu@192.168.1.10", "   ");
+        assert!(!hosts[0].has_custom_name());
+        assert_eq!(hosts[0].label(), "ubuntu@192.168.1.10");
+
+        // Renaming an ssh-config host that wasn't saved yet creates an entry.
+        rename_saved_host(&mut hosts, "staging-alias", "Staging");
+        assert_eq!(hosts[0].target, "staging-alias");
+        assert_eq!(hosts[0].label(), "Staging");
+
+        remove_saved_host_entry(&mut hosts, "root@10.0.0.2");
+        assert!(!hosts.iter().any(|h| h.target == "root@10.0.0.2"));
+    }
+
+    #[test]
+    fn seed_hosts_from_recents_extracts_unique_hosts_and_parent_dirs() {
+        let recents = vec![
+            Loc::parse("dev@192.168.1.10:/home/dev/projects/api"),
+            Loc::parse("dev@192.168.1.10:/home/dev/other/web"),
+            Loc::parse("nas:/volume1/git/docs"),
+            Loc::local("/tmp/local-repo"),
+        ];
+        let seeded = seed_hosts_from_recents(&recents);
+        assert_eq!(
+            seeded,
+            vec![
+                SavedHost { target: "dev@192.168.1.10".into(), name: String::new(), last_dir: Some("/home/dev/projects".into()) },
+                SavedHost { target: "nas".into(), name: String::new(), last_dir: Some("/volume1/git".into()) },
+            ]
+        );
+        assert_eq!(remote_parent_dir("/a/b/c/"), "/a/b");
+        assert_eq!(remote_parent_dir("/repo"), "/");
     }
 }
 

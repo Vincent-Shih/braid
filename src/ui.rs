@@ -1996,27 +1996,47 @@ impl RepoView {
     }
 
     fn picker_overlay(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
-        use crate::picker::{Item, Stage};
+        use crate::picker::{Item, Stage, join_remote, remote_loc};
         let p = self.picker.as_ref()?;
         let rows = self.picker_rows(cx);
         let mut header: Option<String> = None;
+        let mut browse_header: Option<(String, String)> = None;
         let mut hint = "↑↓ select   Enter choose   Esc close".to_string();
         let mut status: Option<(String, bool)> = None;
         let mut loading: Option<String> = None;
         let mut input = self.prompt_input.clone();
         let mut show_rows = true;
+        let mut current_dir_is_repo = false;
+        let is_renaming = matches!(p.stage, Stage::RenameHost { .. });
+        let checked_remote_n = match &p.stage {
+            Stage::Browse { .. } | Stage::Hosts => p.checked_remote.len(),
+            _ => 0,
+        };
         match &p.stage {
-            Stage::Hosts => {}
-            Stage::Connecting { host, .. } => {
-                status = Some((format!("Connecting to {host}…"), false));
+            Stage::Hosts => {
+                if checked_remote_n > 0 {
+                    hint = format!("{checked_remote_n} selected   Enter open host   {MOD}Enter open selected   Esc close");
+                }
+            }
+            Stage::Connecting { host } => {
+                status = Some((format!("Connecting to {}…", crate::remote::host_label_with_target(host)), false));
                 show_rows = false;
             }
             Stage::Password { host, error, .. } => {
-                header = Some(format!("Password for {host}"));
+                header = Some(format!("Password for {}", crate::remote::host_label_with_target(host)));
                 status = error.clone().map(|e| (e, true));
                 input = self.password_input.clone();
                 show_rows = false;
                 hint = "Enter connect   Esc back   (kept in memory only, until you quit)".into();
+            }
+            Stage::RenameHost { target, .. } => {
+                header = Some(format!("Name SSH host  ·  {target}"));
+                show_rows = false;
+                status = Some((
+                    "Give this host a friendly name so it's easy to pick next time. Leave empty to use the original address.".into(),
+                    false,
+                ));
+                hint = "Enter save   Esc cancel".into();
             }
             Stage::Repos => {
                 let n = p.cloud.accounts.len();
@@ -2082,34 +2102,54 @@ impl RepoView {
                 hint = "Enter sign in   Esc back   (the token is kept in the system keychain)".into();
             }
             Stage::Browse { host, listing, error } => {
-                header = Some(format!("{host}:{}", listing.as_ref().map_or("…", |l| l.path.as_str())));
+                let path = listing.as_ref().map_or("…", |l| l.path.as_str()).to_string();
+                current_dir_is_repo = listing.as_ref().is_some_and(|l| l.is_repo);
+                browse_header = Some((host.clone(), path));
                 status = match (error, listing) {
                     (Some(e), _) => Some((e.clone(), true)),
                     (None, None) => Some(("Loading folders…".into(), false)),
                     (None, Some(l)) if l.dirs.is_empty() => Some(("No sub-folders".into(), false)),
                     _ => None,
                 };
-                hint = format!("Enter open folder   {MOD}Enter open this folder   Esc close");
+                hint = if checked_remote_n > 0 {
+                    format!("{checked_remote_n} selected   Enter select/deselect   {MOD}Enter open selected   Esc hosts")
+                } else {
+                    format!("Enter select repo / open folder   {MOD}Enter open   Esc hosts")
+                };
             }
         }
         let selected = p.selected;
         let checked_n = if matches!(p.stage, Stage::Repos) { p.cloud.checked.len() } else { 0 };
+        let browse_ctx = match &p.stage {
+            Stage::Browse { host, listing: Some(l), .. } => Some((host.as_str(), l.path.as_str())),
+            _ => None,
+        };
         let mut list = div().id("picker-list").flex().flex_col().max_h(px(360.)).overflow_y_scroll().track_scroll(&self.picker_scroll);
         if show_rows {
             for (i, r) in rows.iter().enumerate() {
                 let sel = i == selected;
-                let icon = match &r.item {
-                    Item::Parent => "↰",
-                    Item::Dir { is_repo: true, .. } => "◆",
-                    Item::Dir { .. } => "▸",
-                    Item::Host(_) | Item::Connect(_) => "⌁",
-                    Item::Recent(_) | Item::OpenLoc(_) | Item::Local(_) => "●",
-                    Item::GoTo(_) => "→",
-                    Item::Repo(r) => {
-                        if p.cloud.checked.contains(&r.key()) { "☑" } else { "☐" }
+                let (icon, checked_icon) = match &r.item {
+                    Item::Parent => ("↰", false),
+                    Item::Dir { name, is_repo: true } => {
+                        let ticked = browse_ctx.is_some_and(|(h, dir)| {
+                            p.checked_remote.contains(&remote_loc(h, &join_remote(dir, name)))
+                        });
+                        (if ticked { "☑" } else { "☐" }, ticked)
                     }
-                    Item::AddAccount(..) | Item::AddToken(_) => "＋",
-                    Item::SignOut(_) => "⎋",
+                    Item::Dir { .. } => ("▸", false),
+                    Item::Host { .. } | Item::Connect(_) => ("⌁", false),
+                    Item::Recent(_) | Item::OpenLoc(_) | Item::Local(_) => ("●", false),
+                    Item::GoTo(_) => ("→", false),
+                    Item::Repo(r) => {
+                        let ticked = p.cloud.checked.contains(&r.key());
+                        (if ticked { "☑" } else { "☐" }, ticked)
+                    }
+                    Item::AddAccount(..) | Item::AddToken(_) => ("＋", false),
+                    Item::SignOut(_) => ("⎋", false),
+                };
+                let host_actions = match &r.item {
+                    Item::Host { target, saved } => Some((target.clone(), *saved)),
+                    _ => None,
                 };
                 list = list.child(
                     div()
@@ -2122,17 +2162,64 @@ impl RepoView {
                         .cursor_pointer()
                         .when(sel, |d| d.bg(theme::selected()))
                         .hover(|s| s.bg(theme::hover()))
-                        .child(div().w(px(14.)).text_color(theme::dim()).child(icon))
+                        .child(
+                            div()
+                                .w(px(14.))
+                                .text_color(if checked_icon { theme::accent() } else { theme::dim() })
+                                .child(icon),
+                        )
                         .child(div().flex_none().text_color(theme::text()).child(r.title.clone()))
                         .when_some(r.badge, |d, b| {
                             d.child(div().px_1().rounded_sm().bg(theme::panel_alt()).text_size(px(10.)).text_color(theme::accent()).child(b))
                         })
                         .child(div().flex_1().min_w_0().truncate().text_size(px(11.)).text_color(theme::faint()).child(r.detail.clone()))
-                        .on_click(cx.listener(move |this, _, w, cx| {
-                            if let Some(p) = this.picker.as_mut() {
-                                p.selected = i;
-                            }
-                            this.picker_accept(w, cx);
+                        .when_some(host_actions, |d, (target, saved)| {
+                            let t_rename = target.clone();
+                            let t_remove = target;
+                            d.child(
+                                div()
+                                    .id(("picker-rename", i))
+                                    .flex_none()
+                                    .px_2()
+                                    .h(px(20.))
+                                    .flex()
+                                    .items_center()
+                                    .rounded_sm()
+                                    .text_size(px(11.))
+                                    .text_color(theme::dim())
+                                    .hover(|s| s.bg(theme::panel_alt()).text_color(theme::text()))
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                    .on_click(cx.listener(move |this, _, w, cx| {
+                                        cx.stop_propagation();
+                                        this.picker_start_rename(t_rename.clone(), w, cx);
+                                    }))
+                                    .child("Rename"),
+                            )
+                            .when(saved, |d| {
+                                d.child(
+                                    div()
+                                        .id(("picker-forget", i))
+                                        .flex_none()
+                                        .w(px(20.))
+                                        .h(px(20.))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .rounded_sm()
+                                        .text_size(px(12.))
+                                        .text_color(theme::faint())
+                                        .hover(|s| s.bg(theme::panel_alt()).text_color(theme::red()))
+                                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            this.picker_remove_saved_host(t_remove.clone(), cx);
+                                        }))
+                                        .child("×"),
+                                )
+                            })
+                        })
+                        .on_click(cx.listener(move |this, ev: &ClickEvent, w, cx| {
+                            this.picker_click_row(i, ev.click_count(), w, cx);
                         })),
                 );
             }
@@ -2153,7 +2240,7 @@ impl RepoView {
                 .on_mouse_down(MouseButton::Left, cx.listener(|this, _, w, cx| this.close_picker(w, cx)))
                 .child(
                     div()
-                        .w(px(620.))
+                        .w(px(640.))
                         .flex()
                         .flex_col()
                         .rounded_lg()
@@ -2163,6 +2250,73 @@ impl RepoView {
                         .shadow_lg()
                         .overflow_hidden()
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .when_some(browse_header, |d, (host, path)| {
+                            let display = crate::remote::host_display_name(&host);
+                            let named = display != host;
+                            let h_rename = host.clone();
+                            d.child(
+                                div()
+                                    .px_3()
+                                    .pt_2()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .id("picker-hosts-back")
+                                            .flex_none()
+                                            .px_2()
+                                            .h(px(20.))
+                                            .flex()
+                                            .items_center()
+                                            .rounded_sm()
+                                            .cursor_pointer()
+                                            .bg(theme::panel_alt())
+                                            .border_1()
+                                            .border_color(theme::border())
+                                            .text_size(px(11.))
+                                            .text_color(theme::dim())
+                                            .hover(|s| s.bg(theme::hover()).text_color(theme::text()))
+                                            .on_click(cx.listener(|this, _, w, cx| this.picker_back(w, cx)))
+                                            .child("← Hosts"),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_size(px(11.))
+                                            .font_family(MONO)
+                                            .text_color(theme::dim())
+                                            .child(if named {
+                                                format!("{display} ({host}):{path}")
+                                            } else {
+                                                format!("{host}:{path}")
+                                            }),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("picker-browse-rename")
+                                            .flex_none()
+                                            .px_2()
+                                            .h(px(20.))
+                                            .flex()
+                                            .items_center()
+                                            .rounded_sm()
+                                            .cursor_pointer()
+                                            .bg(theme::panel_alt())
+                                            .border_1()
+                                            .border_color(theme::border())
+                                            .text_size(px(11.))
+                                            .text_color(theme::dim())
+                                            .hover(|s| s.bg(theme::hover()).text_color(theme::text()))
+                                            .on_click(cx.listener(move |this, _, w, cx| {
+                                                this.picker_start_rename(h_rename.clone(), w, cx);
+                                            }))
+                                            .child(if named { "Rename" } else { "Name host" }),
+                                    ),
+                            )
+                        })
                         .when_some(header, |d, h| {
                             d.child(div().px_3().pt_2().text_size(px(11.)).font_family(MONO).text_color(theme::dim()).child(h))
                         })
@@ -2187,14 +2341,92 @@ impl RepoView {
                         .child(
                             div()
                                 .px_3()
-                                .h(px(26.))
+                                .h(px(28.))
                                 .flex()
                                 .items_center()
+                                .gap_2()
                                 .border_t_1()
                                 .border_color(theme::border())
                                 .text_size(px(11.))
                                 .text_color(theme::faint())
                                 .child(div().flex_1().truncate().child(hint))
+                                .when(is_renaming, |d| {
+                                    d.child(
+                                        div()
+                                            .id("picker-save-rename")
+                                            .flex_none()
+                                            .px_2()
+                                            .h(px(20.))
+                                            .flex()
+                                            .items_center()
+                                            .rounded_sm()
+                                            .cursor_pointer()
+                                            .bg(theme::accent())
+                                            .text_color(rgb(0xffffff))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .hover(|s| s.opacity(0.88))
+                                            .on_click(cx.listener(|this, _, w, cx| this.picker_submit_rename(w, cx)))
+                                            .child("Save"),
+                                    )
+                                })
+                                .when(checked_remote_n > 0, |d| {
+                                    let label = if checked_remote_n == 1 {
+                                        "Open 1 repo".to_string()
+                                    } else {
+                                        format!("Open {checked_remote_n} repos")
+                                    };
+                                    d.child(
+                                        div()
+                                            .id("picker-clear-remote")
+                                            .flex_none()
+                                            .px_2()
+                                            .h(px(20.))
+                                            .flex()
+                                            .items_center()
+                                            .rounded_sm()
+                                            .cursor_pointer()
+                                            .text_color(theme::dim())
+                                            .hover(|s| s.bg(theme::hover()).text_color(theme::text()))
+                                            .on_click(cx.listener(|this, _, _, cx| this.picker_clear_checked_remote(cx)))
+                                            .child("Clear"),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("picker-open-remote-selected")
+                                            .flex_none()
+                                            .px_2()
+                                            .h(px(20.))
+                                            .flex()
+                                            .items_center()
+                                            .rounded_sm()
+                                            .cursor_pointer()
+                                            .bg(theme::accent())
+                                            .text_color(rgb(0xffffff))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .hover(|s| s.opacity(0.88))
+                                            .on_click(cx.listener(|this, _, w, cx| this.picker_open_selected_remote(w, cx)))
+                                            .child(label),
+                                    )
+                                })
+                                .when(checked_remote_n == 0 && current_dir_is_repo, |d| {
+                                    d.child(
+                                        div()
+                                            .id("picker-open-current-repo")
+                                            .flex_none()
+                                            .px_2()
+                                            .h(px(20.))
+                                            .flex()
+                                            .items_center()
+                                            .rounded_sm()
+                                            .cursor_pointer()
+                                            .bg(theme::accent())
+                                            .text_color(rgb(0xffffff))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .hover(|s| s.opacity(0.88))
+                                            .on_click(cx.listener(|this, _, w, cx| this.picker_open_current_dir(w, cx)))
+                                            .child("Open this repo"),
+                                    )
+                                })
                                 .when(checked_n > 0, |d| {
                                     d.child(
                                         div()
