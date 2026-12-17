@@ -13,7 +13,8 @@ pub enum Stage {
     Hosts,
     Connecting { host: String },
     Password { host: String, then: Option<Loc>, error: Option<String> },
-    Browse { host: String, listing: Option<Listing>, error: Option<String> },
+    /// Browsing folders on an SSH host (`Some(host)`) or on this computer (`None`).
+    Browse { host: Option<String>, listing: Option<Listing>, error: Option<String> },
     /// Giving a friendly display name to an SSH host.
     RenameHost { target: String, return_to: Box<Stage> },
     /// Repositories of every linked account, merged into one searchable list.
@@ -39,7 +40,7 @@ pub struct Cloud {
     pub loading: Vec<String>,
 }
 
-const HOSTS_PLACEHOLDER: &str = "Search SSH hosts, or type user@host / a path…";
+const HOSTS_PLACEHOLDER: &str = "Search local / SSH hosts & recents, or type user@host / a path…";
 const BROWSE_PLACEHOLDER: &str = "Type to filter folders, or a path starting with / or ~";
 const REPO_PLACEHOLDER: &str = "Search your repositories by name or description…";
 
@@ -49,14 +50,15 @@ pub struct Picker {
     pub saved_hosts: Vec<SavedHost>,
     pub hosts: Vec<String>,
     pub recents: Vec<Loc>,
-    /// Remote repositories ticked for opening in `Stage::Browse`.
-    pub checked_remote: Vec<Loc>,
+    /// Local or remote repositories ticked for opening in `Stage::Browse`.
+    pub checked_repos: Vec<Loc>,
     seq: u64,
     pub cloud: Cloud,
 }
 
 #[derive(Clone)]
 pub enum Item {
+    BrowseLocal,
     Recent(Loc),
     Host { target: String, saved: bool },
     Connect(String),
@@ -95,20 +97,33 @@ pub fn halfwidth(s: &str) -> String {
         .collect()
 }
 
-fn parent_of(p: &str) -> String {
-    let t = p.trim_end_matches('/');
-    match t.rfind('/') {
-        Some(0) | None => "/".into(),
-        Some(i) => t[..i].to_string(),
+fn parent_dir(host: Option<&str>, p: &str) -> Option<String> {
+    match host {
+        Some(_) => {
+            if p == "/" {
+                None
+            } else {
+                Some(remote::remote_parent_dir(p))
+            }
+        }
+        None => std::path::Path::new(p).parent().map(|parent| parent.to_string_lossy().into_owned()),
     }
 }
 
-pub fn join_remote(p: &str, name: &str) -> String {
-    if p.ends_with('/') { format!("{p}{name}") } else { format!("{p}/{name}") }
+pub fn join_browse_path(host: Option<&str>, base: &str, name: &str) -> String {
+    match host {
+        Some(_) => {
+            if base.ends_with('/') { format!("{base}{name}") } else { format!("{base}/{name}") }
+        }
+        None => std::path::PathBuf::from(base).join(name).to_string_lossy().into_owned(),
+    }
 }
 
-pub fn remote_loc(host: &str, path: &str) -> Loc {
-    Loc { host: Some(host.to_string()), path: std::path::PathBuf::from(path) }
+pub fn browse_loc(host: Option<&str>, path: &str) -> Loc {
+    match host {
+        Some(h) => Loc { host: Some(h.to_string()), path: std::path::PathBuf::from(path) },
+        None => Loc::local(std::path::PathBuf::from(path)),
+    }
 }
 
 impl RepoView {
@@ -120,12 +135,28 @@ impl RepoView {
             selected: 0,
             saved_hosts: remote::saved_hosts(),
             hosts: remote::ssh_config_hosts(),
-            recents: remote::recent(),
-            checked_remote: Vec::new(),
+            recents: remote::recent_repos(),
+            checked_repos: Vec::new(),
             seq: 0,
             cloud: Cloud::default(),
         });
         self.enter_filter_mode(HOSTS_PLACEHOLDER, false, window, cx);
+    }
+
+    /// Open a recently used repository from the New Tab screen, prompting for SSH password if needed.
+    pub fn open_recent_repo(&mut self, loc: Loc, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(host) = loc.host.clone() {
+            if remote::password(&host).is_some() {
+                cx.emit(RepoEvent::OpenInNewTab(loc));
+            } else {
+                self.open_picker(window, cx);
+                self.picker_connect(host, Some(loc), window, cx);
+            }
+        } else if loc.path.exists() {
+            cx.emit(RepoEvent::OpenInNewTab(loc));
+        } else {
+            self.show_toast(format!("{} no longer exists", loc.path.display()), true, cx);
+        }
     }
 
     fn enter_filter_mode(&mut self, placeholder: &str, secret: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -187,7 +218,7 @@ impl RepoView {
                 if let Some(p) = self.picker.as_mut() {
                     p.stage = Stage::Hosts;
                     p.saved_hosts = remote::saved_hosts();
-                    p.recents = remote::recent();
+                    p.recents = remote::recent_repos();
                     p.seq += 1;
                 }
                 self.enter_filter_mode(HOSTS_PLACEHOLDER, false, window, cx);
@@ -260,8 +291,22 @@ impl RepoView {
                     if parsed.is_remote() {
                         rows.push(row(Item::OpenLoc(parsed.clone()), format!("Open {}", parsed.display()), "remote repository"));
                     } else if text.starts_with(['/', '~']) || text.contains(['/', '\\']) {
-                        rows.push(row(Item::Local(text.clone()), format!("Open local folder {text}"), "this computer"));
+                        rows.push(row(Item::Local(text.clone()), format!("Open / browse {text}"), "this computer"));
                     }
+                }
+                let local_dir = remote::local_browse_dir();
+                let local_display = remote::compact_local_path(&local_dir);
+                let matches_local = q.is_empty()
+                    || "this computer local folder browse".contains(&q)
+                    || local_display.to_lowercase().contains(&q);
+                if matches_local {
+                    let mut r = row(
+                        Item::BrowseLocal,
+                        "This computer",
+                        format!("{local_display}  ·  browse & multi-select"),
+                    );
+                    r.badge = Some("local");
+                    rows.push(r);
                 }
                 for h in p.saved_hosts.iter().filter(|h| {
                     q.is_empty() || h.target.to_lowercase().contains(&q) || h.name.to_lowercase().contains(&q)
@@ -304,10 +349,10 @@ impl RepoView {
                             if label != h {
                                 (format!("{label}:{}", l.path.display()), h.to_string())
                             } else {
-                                (l.display(), "recent".into())
+                                (l.display(), "recent SSH".into())
                             }
                         }
-                        None => (l.display(), "recent".into()),
+                        None => (l.name(), remote::compact_local_path(&l.path)),
                     };
                     let mut r = row(Item::Recent(l.clone()), title, detail);
                     r.badge = Some("recent");
@@ -375,18 +420,20 @@ impl RepoView {
                 }
             }
             Stage::Browse { host, listing: Some(l), .. } => {
-                if text.starts_with(['/', '~']) {
+                let is_path_jump = text.starts_with(['/', '~'])
+                    || (host.is_none() && (text.starts_with('\\') || text.as_bytes().get(1) == Some(&b':')));
+                if is_path_jump {
                     rows.push(row(Item::GoTo(text.clone()), format!("Go to {text}"), "type a path and press Enter"));
                 } else {
-                    if q.is_empty() && l.path != "/" {
+                    if q.is_empty() && parent_dir(host.as_deref(), &l.path).is_some() {
                         rows.push(row(Item::Parent, "..", "parent folder"));
                     }
                     for d in l.dirs.iter().filter(|d| d.name.to_lowercase().contains(&q)) {
                         let mut r = row(Item::Dir { name: d.name.clone(), is_repo: d.is_repo }, d.name.clone(), "");
                         if d.is_repo {
-                            let loc = remote_loc(host, &join_remote(&l.path, &d.name));
+                            let loc = browse_loc(host.as_deref(), &join_browse_path(host.as_deref(), &l.path, &d.name));
                             r.badge = Some("git repo");
-                            r.detail = if p.checked_remote.contains(&loc) {
+                            r.detail = if p.checked_repos.contains(&loc) {
                                 "selected".into()
                             } else {
                                 "click to select  ·  double-click to open".into()
@@ -411,7 +458,7 @@ impl RepoView {
         cx.notify();
     }
 
-    /// Click on a picker row; double-clicking a remote git repository opens it immediately.
+    /// Click on a picker row; double-clicking a git repository opens it immediately.
     pub fn picker_click_row(&mut self, ix: usize, click_count: usize, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(p) = self.picker.as_mut() {
             p.selected = ix;
@@ -421,13 +468,13 @@ impl RepoView {
             if let (Some(Stage::Browse { host, listing: Some(l), .. }), Some(Row { item: Item::Dir { name, is_repo: true }, .. })) =
                 (self.picker.as_ref().map(|p| p.stage.clone()), rows.get(ix).cloned())
             {
-                let loc = remote_loc(&host, &join_remote(&l.path, &name));
+                let loc = browse_loc(host.as_deref(), &join_browse_path(host.as_deref(), &l.path, &name));
                 if let Some(p) = self.picker.as_mut() {
-                    if !p.checked_remote.contains(&loc) {
-                        p.checked_remote.push(loc);
+                    if !p.checked_repos.contains(&loc) {
+                        p.checked_repos.push(loc);
                     }
                 }
-                self.picker_open_selected_remote(window, cx);
+                self.picker_open_selected(window, cx);
                 return;
             }
         }
@@ -449,32 +496,40 @@ impl RepoView {
         let sel = self.picker.as_ref().map_or(0, |p| p.selected);
         let Some(r) = rows.get(sel).cloned() else { return };
         match (stage, r.item) {
+            (_, Item::BrowseLocal) => {
+                let start = remote::local_browse_dir().to_string_lossy().into_owned();
+                let fb = remote::home().map(|h| h.to_string_lossy().into_owned());
+                self.picker_browse(None, start, fb, window, cx);
+            }
             (_, Item::Recent(l)) | (_, Item::OpenLoc(l)) => {
-                let host = l.host.clone().unwrap_or_default();
-                self.picker_connect(host, Some(l), window, cx);
+                if let Some(host) = l.host.clone() {
+                    self.picker_connect(host, Some(l), window, cx);
+                } else if l.path.exists() {
+                    self.picker_open(l, window, cx);
+                } else {
+                    self.show_toast(format!("{} does not exist", l.path.display()), true, cx);
+                }
             }
             (_, Item::Host { target, .. }) | (_, Item::Connect(target)) => self.picker_connect(target, None, window, cx),
             (_, Item::Local(path)) => {
-                let p = match path.strip_prefix('~') {
-                    Some(rest) => {
-                        let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).unwrap_or_default();
-                        std::path::PathBuf::from(home).join(rest.trim_start_matches(['/', '\\']))
-                    }
-                    None => std::path::PathBuf::from(&path),
-                };
-                if p.exists() {
+                let p = remote::expand_tilde(&path);
+                if p.join(".git").exists() {
                     self.picker_open(Loc::local(p), window, cx);
+                } else if p.is_dir() {
+                    self.picker_browse(None, p.to_string_lossy().into_owned(), None, window, cx);
                 } else {
                     self.show_toast(format!("{} does not exist", p.display()), true, cx);
                 }
             }
             (Stage::Browse { host, listing: Some(l), .. }, Item::Parent) => {
-                self.picker_browse(host, parent_of(&l.path), None, window, cx)
+                if let Some(parent) = parent_dir(host.as_deref(), &l.path) {
+                    self.picker_browse(host, parent, None, window, cx);
+                }
             }
             (Stage::Browse { host, listing: Some(l), .. }, Item::Dir { name, is_repo }) => {
-                let path = join_remote(&l.path, &name);
+                let path = join_browse_path(host.as_deref(), &l.path, &name);
                 if is_repo {
-                    self.picker_toggle_remote(remote_loc(&host, &path), cx);
+                    self.picker_toggle_browse_repo(browse_loc(host.as_deref(), &path), cx);
                 } else {
                     self.picker_browse(host, path, None, window, cx);
                 }
@@ -498,28 +553,73 @@ impl RepoView {
         }
     }
 
-    fn picker_toggle_remote(&mut self, loc: Loc, cx: &mut Context<Self>) {
+    fn picker_toggle_browse_repo(&mut self, loc: Loc, cx: &mut Context<Self>) {
         if let Some(p) = self.picker.as_mut() {
-            match p.checked_remote.iter().position(|x| *x == loc) {
+            match p.checked_repos.iter().position(|x| *x == loc) {
                 Some(i) => {
-                    p.checked_remote.remove(i);
+                    p.checked_repos.remove(i);
                 }
-                None => p.checked_remote.push(loc),
+                None => p.checked_repos.push(loc),
             }
         }
         cx.notify();
     }
 
-    pub fn picker_clear_checked_remote(&mut self, cx: &mut Context<Self>) {
+    /// Visible git repositories in the current `Stage::Browse` folder.
+    fn visible_browse_repos(&self, cx: &App) -> Vec<Loc> {
+        let Some(Stage::Browse { host, listing: Some(l), .. }) = self.picker.as_ref().map(|p| &p.stage) else {
+            return Vec::new();
+        };
+        self.picker_rows(cx)
+            .into_iter()
+            .filter_map(|r| match r.item {
+                Item::Dir { name, is_repo: true } => Some(browse_loc(host.as_deref(), &join_browse_path(host.as_deref(), &l.path, &name))),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Returns `(count, all_selected)` when at least 2 git repositories are shown in `Stage::Browse`.
+    pub fn picker_browse_select_all_state(&self, cx: &App) -> Option<(usize, bool)> {
+        let p = self.picker.as_ref()?;
+        let repos = self.visible_browse_repos(cx);
+        if repos.len() < 2 {
+            return None;
+        }
+        let all = repos.iter().all(|loc| p.checked_repos.contains(loc));
+        Some((repos.len(), all))
+    }
+
+    pub fn picker_toggle_all_visible_repos(&mut self, cx: &mut Context<Self>) {
+        let repos = self.visible_browse_repos(cx);
+        if repos.is_empty() {
+            return;
+        }
         if let Some(p) = self.picker.as_mut() {
-            p.checked_remote.clear();
+            let all = repos.iter().all(|loc| p.checked_repos.contains(loc));
+            if all {
+                p.checked_repos.retain(|loc| !repos.contains(loc));
+            } else {
+                for loc in repos {
+                    if !p.checked_repos.contains(&loc) {
+                        p.checked_repos.push(loc);
+                    }
+                }
+            }
         }
         cx.notify();
     }
 
-    /// Open all ticked remote repositories (or, if none is ticked, the highlighted repo / current folder).
-    pub fn picker_open_selected_remote(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let checked = self.picker.as_ref().map(|p| p.checked_remote.clone()).unwrap_or_default();
+    pub fn picker_clear_checked(&mut self, cx: &mut Context<Self>) {
+        if let Some(p) = self.picker.as_mut() {
+            p.checked_repos.clear();
+        }
+        cx.notify();
+    }
+
+    /// Open all ticked repositories (or, if none is ticked, the highlighted repo / current folder).
+    pub fn picker_open_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let checked = self.picker.as_ref().map(|p| p.checked_repos.clone()).unwrap_or_default();
         if !checked.is_empty() {
             self.picker_open_many(checked, window, cx);
             return;
@@ -528,9 +628,9 @@ impl RepoView {
         let sel = self.picker.as_ref().map_or(0, |p| p.selected);
         if let Some(Stage::Browse { host, listing: Some(l), .. }) = self.picker.as_ref().map(|p| p.stage.clone()) {
             if let Some(Row { item: Item::Dir { name, is_repo: true }, .. }) = rows.get(sel) {
-                self.picker_open(remote_loc(&host, &join_remote(&l.path, name)), window, cx);
+                self.picker_open(browse_loc(host.as_deref(), &join_browse_path(host.as_deref(), &l.path, name)), window, cx);
             } else {
-                self.picker_open(remote_loc(&host, &l.path), window, cx);
+                self.picker_open(browse_loc(host.as_deref(), &l.path), window, cx);
             }
         }
     }
@@ -538,7 +638,7 @@ impl RepoView {
     /// Open the directory currently shown in `Stage::Browse`.
     pub fn picker_open_current_dir(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(Stage::Browse { host, listing: Some(l), .. }) = self.picker.as_ref().map(|p| p.stage.clone()) {
-            self.picker_open(remote_loc(&host, &l.path), window, cx);
+            self.picker_open(browse_loc(host.as_deref(), &l.path), window, cx);
         }
     }
 
@@ -547,7 +647,7 @@ impl RepoView {
         match self.picker.as_ref().map(|p| &p.stage) {
             Some(Stage::Repos) => self.picker_clone_selected(window, cx),
             Some(Stage::RenameHost { .. }) => self.picker_submit_rename(window, cx),
-            Some(Stage::Browse { .. }) | Some(Stage::Hosts) => self.picker_open_selected_remote(window, cx),
+            Some(Stage::Browse { .. }) | Some(Stage::Hosts) => self.picker_open_selected(window, cx),
             _ => {}
         }
     }
@@ -561,10 +661,12 @@ impl RepoView {
             return;
         }
         for loc in &locs {
-            remote::push_recent(loc);
+            remote::push_recent_repo(loc);
             if let Some(host) = loc.host.as_deref() {
                 let parent = remote::remote_parent_dir(&loc.path.to_string_lossy());
                 remote::remember_host(host, Some(&parent));
+            } else if let Some(parent) = loc.path.parent() {
+                remote::save_local_browse_dir(parent);
             }
         }
         self.close_picker(window, cx);
@@ -610,7 +712,7 @@ impl RepoView {
                                     Some(dir) if dir != home => (dir, Some(home)),
                                     _ => (home, None),
                                 };
-                                this.picker_browse(host, start, fallback, window, cx);
+                                this.picker_browse(Some(host), start, fallback, window, cx);
                             }
                         }
                     }
@@ -654,7 +756,7 @@ impl RepoView {
 
     fn picker_browse(
         &mut self,
-        host: String,
+        host: Option<String>,
         path: String,
         fallback: Option<String>,
         window: &mut Window,
@@ -663,7 +765,7 @@ impl RepoView {
         let seq = self.next_seq();
         // Keep showing the previous listing (dimmed) while the next one loads.
         let prev = match self.picker.as_ref().map(|p| &p.stage) {
-            Some(Stage::Browse { listing, .. }) => listing.clone(),
+            Some(Stage::Browse { host: prev_host, listing, .. }) if *prev_host == host => listing.clone(),
             _ => None,
         };
         if let Some(p) = self.picker.as_mut() {
@@ -674,12 +776,18 @@ impl RepoView {
         self.spawn_bg(
             window,
             cx,
-            move || match remote::list_dir(&h, &pth) {
-                Ok(l) => Ok(l),
-                Err(e) => match fallback {
-                    Some(fb) if fb != pth => remote::list_dir(&h, &fb),
-                    _ => Err(e),
-                },
+            move || {
+                let list = |dir: &str| match h.as_deref() {
+                    Some(remote_host) => remote::list_dir(remote_host, dir),
+                    None => remote::list_local_dir(std::path::Path::new(dir)),
+                };
+                match list(&pth) {
+                    Ok(l) => Ok(l),
+                    Err(e) => match fallback {
+                        Some(fb) if fb != pth => list(&fb),
+                        _ => Err(e),
+                    },
+                }
             },
             move |this, res, _window, cx| {
                 if this.picker.as_ref().map(|p| p.seq) != Some(seq) {
@@ -696,6 +804,9 @@ impl RepoView {
                     };
                     match res {
                         Ok(l) => {
+                            if host.is_none() {
+                                remote::save_local_browse_dir(std::path::Path::new(&l.path));
+                            }
                             *target_stage = Stage::Browse { host, listing: Some(l), error: None };
                         }
                         Err(e) => {
@@ -728,7 +839,7 @@ impl RepoView {
             saved_hosts: Vec::new(),
             hosts: Vec::new(),
             recents: Vec::new(),
-            checked_remote: Vec::new(),
+            checked_repos: Vec::new(),
             seq: 0,
             cloud: Cloud::default(),
         });

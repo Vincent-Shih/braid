@@ -143,6 +143,8 @@ pub struct RepoView {
     pub wip_scroll: gpui::ScrollHandle,
     pub picker_scroll: gpui::ScrollHandle,
     pub resolver_scroll: gpui::ScrollHandle,
+    pub welcome_scroll: gpui::ScrollHandle,
+    pub welcome_checked: Vec<Loc>,
     pub detail_hidden: bool,
     pub focus: FocusHandle,
 
@@ -273,6 +275,8 @@ impl RepoView {
             wip_scroll: Default::default(),
             picker_scroll: Default::default(),
             resolver_scroll: Default::default(),
+            welcome_scroll: Default::default(),
+            welcome_checked: Vec::new(),
             detail_hidden: false,
             focus,
             root: None,
@@ -318,17 +322,61 @@ impl RepoView {
         let rx = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
-            multiple: false,
-            prompt: Some("Open Repository".into()),
+            multiple: true,
+            prompt: Some("Open Repositories".into()),
         });
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(paths))) = rx.await {
-                if let Some(p) = paths.into_iter().next() {
-                    this.update_in(cx, |_, _, cx| cx.emit(RepoEvent::OpenInNewTab(Loc::local(p)))).ok();
+                let locs: Vec<Loc> = paths.into_iter().map(Loc::local).collect();
+                if let Some(first) = locs.first() {
+                    if let Some(parent) = first.path.parent() {
+                        remote::save_local_browse_dir(parent);
+                    }
+                }
+                if locs.len() == 1 {
+                    let loc = locs.into_iter().next().unwrap();
+                    this.update_in(cx, |_, _, cx| cx.emit(RepoEvent::OpenInNewTab(loc))).ok();
+                } else if !locs.is_empty() {
+                    this.update_in(cx, |_, _, cx| cx.emit(RepoEvent::OpenMany(locs))).ok();
                 }
             }
         })
         .detach();
+    }
+
+    pub fn welcome_toggle_recent(&mut self, loc: Loc, cx: &mut Context<Self>) {
+        match self.welcome_checked.iter().position(|x| *x == loc) {
+            Some(i) => {
+                self.welcome_checked.remove(i);
+            }
+            None => self.welcome_checked.push(loc),
+        }
+        cx.notify();
+    }
+
+    pub fn welcome_clear_checked(&mut self, cx: &mut Context<Self>) {
+        self.welcome_checked.clear();
+        cx.notify();
+    }
+
+    pub fn welcome_open_checked(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let locs: Vec<Loc> = std::mem::take(&mut self.welcome_checked)
+            .into_iter()
+            .filter(|l| l.is_remote() || l.path.exists())
+            .collect();
+        cx.notify();
+        if locs.len() == 1 {
+            let loc = locs.into_iter().next().unwrap();
+            self.open_recent_repo(loc, window, cx);
+        } else if !locs.is_empty() {
+            cx.emit(RepoEvent::OpenMany(locs));
+        }
+    }
+
+    pub fn welcome_remove_recent(&mut self, loc: Loc, cx: &mut Context<Self>) {
+        remote::remove_recent_repo(&loc);
+        self.welcome_checked.retain(|x| *x != loc);
+        cx.notify();
     }
 
     pub fn title(&self) -> String {
@@ -574,6 +622,12 @@ impl RepoView {
             this.busy = None;
             match res {
                 Ok(snap) => {
+                    remote::push_recent_repo(&snap.root);
+                    if !snap.root.is_remote() {
+                        if let Some(parent) = snap.root.path.parent() {
+                            remote::save_local_browse_dir(parent);
+                        }
+                    }
                     this.root = Some(snap.root.clone());
                     this.selected = None;
                     this.detail = None;

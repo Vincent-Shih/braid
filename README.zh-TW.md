@@ -23,10 +23,10 @@
 - **日常 Git 一鍵完成**：fetch、pull、push、checkout（包含遠端分支與單一提交）、建立與刪除分支和標籤（建立標籤可一步勾選 **Create & Push**，也可對圖上有標籤的提交直接右鍵 **Push tag**）、merge、rebase、cherry-pick、revert、reset、stash、stage、unstage、discard，以及可多行說明與 amend 的 commit。
 - **在程式內解決合併衝突**：*我方*與*對方*並排顯示。可選用任一邊、兩邊都要、兩邊反序，或手動編輯結果，一鍵加入暫存，再對 merge、rebase、cherry-pick 或 revert 按*繼續*或*中止*。
 - **直接綁定 GitHub 與 GitLab 帳號**：可同時綁定 GitHub、`gitlab.com` 與多個自架 GitLab 伺服器，在同一個可搜尋清單中瀏覽所有儲存庫，並一次勾選多個同時 clone。支援透過瀏覽器登入（GitHub 可選擇只授權公開儲存庫），自架 GitLab 則可使用個人存取權杖（Personal Access Token）。權杖存放在系統鑰匙圈、絕不寫入 `.git/config`，之後每次 fetch、pull 與 push 都會自動使用對應的帳號。
-- **SSH 遠端**：連過一次 SSH 主機（從 `~/.ssh/config` 或直接輸入 `user@host` / IP）就會自動記住主機與上次的儲存庫目錄，並可自訂容易辨識的主機名稱；瀏覽遠端資料夾時支援即時過濾、一次多選勾選多個儲存庫同時開啟分頁（或雙擊直接開啟），開啟後操作體驗與本機一致。
+- **本機與 SSH 多選瀏覽**：可直接在原生 **Open** 對話框（`Ctrl/⌘ + O`）一次多選多個本機儲存庫，或透過 **Browse Local / SSH…** 瀏覽本機與 SSH 資料夾，直接看到 *git repo* 標示、一鍵 **Select all** 或跨資料夾多選開啟。SSH 主機連過一次就會自動記住主機與上次目錄，並可自訂名稱同步顯示於分頁與工具列。
 - **用網址 Clone**：貼上 HTTPS 或 SSH 網址、選擇資料夾，儲存庫就會在新分頁開啟。電腦沒有 Git 時，Braid 會告訴你怎麼安裝。
 - **更新由你決定**：有新版時 Braid 會提醒你（不強制）。隨時可從 *Braid > Check for Updates…* 手動檢查；經你同意後才會下載、核對校驗碼與簽章，並在你同意時重新啟動。用 Homebrew 或 Linux 套件安裝的，會顯示對應的更新指令。若要關閉啟動時的自動檢查，在 Braid 的設定資料夾（`~/.config/braid`，Windows 是 `%APPDATA%\braid`）建立一個空檔案 `no_update_check`。
-- **多儲存庫、多分頁與多視窗**：本機與遠端儲存庫可用分頁並排開啟、拖曳排序，也能按 `Ctrl/⌘ + N`（或點分頁列右側 **New Window**）開全新乾淨視窗，並可對任一分頁按右鍵直接搬移到新視窗或其他已開啟的視窗，輕鬆分開管理公司專案與個人 side project；下次啟動時會自動還原所有視窗與分頁。
+- **多儲存庫、多分頁、新分頁最近清單與多視窗**：本機與遠端儲存庫可用分頁並排開啟，開新分頁時會直接顯示最近開過的本機／SSH 儲存庫（單擊即開，或勾選多個一次開啟）；支援拖曳排序、按 `Ctrl/⌘ + N`（或點分頁列右側 **New Window**）開全新乾淨視窗，以及右鍵搬移分頁至其他視窗，下次啟動會自動還原所有視窗與分頁。
 - **差異內容不會被截斷**：過長的行可以橫向捲動，每個可捲動的區域都有捲軸。
 - **全畫面搜尋與分支即時篩選**：按 `Ctrl/⌘ + F`（或點提交圖右上角的 `⌕`）可在圖右上角浮出搜尋框，即時比對並高亮度顯示全視窗文字，支援區分大小寫（`Aa`）、符合筆數顯示與快速跳轉；左側欄上方則可直接輸入關鍵字即時篩選本機／遠端分支、標籤與 Stash。
 - **可收合的面板**、原生選單、完整支援中日韓輸入法（IME），以及深色主題。
@@ -126,7 +126,7 @@ Braid 透過 Vulkan 用 GPU 繪圖，可在 X11 或 Wayland 上執行，所以�
 
 ## 快速上手
 
-1. 啟動 Braid，按 **Open**（或按 `Ctrl/⌘ + O`）選擇儲存庫資料夾、按 **Clone…**（`Ctrl/⌘ + Shift + O`）輸入 HTTPS 或 SSH 網址，或從選單選擇 **File > Clone from My Account…** 直接從已綁定的 GitHub 與 GitLab 帳號挑選儲存庫。也可以在命令列一次開多個，每個資料夾一個分頁：`braid ~/code/app ~/code/lib`。
+1. 啟動 Braid，按 **Open Repositories…**（或按 `Ctrl/⌘ + O`）一次選取一個或多個本機儲存庫資料夾、按 **Browse Local / SSH…** 瀏覽本機或 SSH 目錄並勾選多個儲存庫、直接從新分頁的 **Recent Repositories** 點擊或勾選開啟、按 **Clone…**（`Ctrl/⌘ + Shift + O`），或從選單選擇 **File > Clone from My Account…** 挑選 GitHub 與 GitLab 儲存庫。也可以在命令列一次開多個，每個資料夾一個分頁：`braid ~/code/app ~/code/lib`。
 2. 點一個提交可查看詳細資料與變更的檔案，點檔案可看差異。對分支、標籤、stash 或提交按右鍵有更多操作；對分支連點兩下可 checkout。
 3. 用圖最上方的 **WIP** 列來 stage 變更、寫訊息並 commit，`Ctrl/⌘ + Enter` 送出提交。
 
@@ -139,13 +139,13 @@ Braid 透過 Vulkan 用 GPU 繪圖，可在 X11 或 Wayland 上執行，所以�
 
 權杖保存在系統鑰匙圈中（macOS 鑰匙圈、Windows 認證管理員，或 Linux Secret Service／`libsecret-tools`），絕不寫入 `.git/config`，且只會傳送到該帳號所屬的伺服器。日後 fetch、pull 與 push 都會自動使用當初 clone 該儲存庫的帳號。
 
-### 透過 SSH 開啟遠端儲存庫
+### 瀏覽本機與 SSH 遠端儲存庫
 
-按 **Path / SSH…**。
+按 **Browse Local / SSH…**（或工具列上的 **Path / SSH…**）。
 
-1. **選擇主機**：清單依序顯示已儲存的 SSH 主機（首次連線後自動記住，可自訂名稱）、`~/.ssh/config` 裡的主機與最近開啟過的遠端儲存庫；可用自訂名稱或 IP／位址即時過濾，或直接輸入 `user@host`、`user@host:/path/to/repo`。點主機旁的 **Rename**（或在瀏覽畫面按 **Name host**）即可自訂顯示名稱並同步顯示在分頁標籤上，按 `×` 則可移除已儲存的主機。
-2. **登入**：自動使用金鑰與 ssh-agent。伺服器要求密碼（或金鑰密語）時，Braid 會詢問；密碼只留在記憶體，結束程式即消失。
-3. **挑選一個或多個儲存庫**：連線後會自動回到該主機上次開啟儲存庫的目錄（或家目錄）。瀏覽遠端資料夾並輸入過濾（例如輸入 `p` 找到 `project`），點一下或按 `Enter` 可勾選／取消勾選標示為 *git repo* 的資料夾（可跨資料夾甚至跨主機連續勾選），最後按右下角 **Open N repos** 或 `Ctrl/⌘ + Enter` 一次以多分頁開啟；雙擊單一儲存庫則會立刻開啟。
+1. **選擇本機或 SSH 主機**：清單依序顯示 **This computer**（記住上次瀏覽的本機目錄）、已儲存的 SSH 主機（首次連線後自動記住，可自訂名稱）、`~/.ssh/config` 裡的主機與最近開啟過的儲存庫；可用自訂名稱、IP／位址或路徑即時過濾，或直接輸入 `user@host`、`user@host:/path/to/repo` 或本機資料夾路徑。點 SSH 主機旁的 **Rename**（或在瀏覽畫面按 **Name host**）即可自訂顯示名稱並同步顯示於分頁與工具列標籤，按 `×` 則可移除已儲存的主機。
+2. **登入（SSH）**：自動使用金鑰與 ssh-agent。伺服器要求密碼（或金鑰密語）時，Braid 會詢問；密碼只留在記憶體，結束程式即消失。
+3. **挑選一個或多個儲存庫**：會自動回到上次開啟儲存庫的目錄（或家目錄）。瀏覽資料夾並輸入過濾（例如輸入 `p` 找到 `project`），點一下或按 `Enter` 可勾選／取消勾選標示為 *git repo* 的資料夾（資料夾內有 2 個以上 repo 時也提供 **Select all** 一鍵全選，且可跨資料夾或混選本機與 SSH），最後按右下角 **Open N repos** 或 `Ctrl/⌘ + Enter` 一次以多分頁開啟；雙擊單一儲存庫則會立刻開啟。
 
 Braid 第一次連線時會信任該主機（`StrictHostKeyChecking=accept-new`），之後若主機金鑰改變會拒絕連線。密碼登入需要 OpenSSH 8.4 以上。
 
@@ -171,7 +171,7 @@ Braid 第一次連線時會信任該主機（`StrictHostKeyChecking=accept-new`�
 
 ### 資料存放位置
 
-設定放在 `~/.config/braid/`（Windows 是 `%APPDATA%\braid`），內容是要還原的分頁、已儲存的 SSH 主機與自訂名稱、最近開啟的遠端儲存庫、提交圖排序偏好與已綁定的帳號清單。刪除這個資料夾即可重置。Braid 不會儲存 SSH 密碼；GitHub 與 GitLab 權杖存放在系統鑰匙圈中，不會寫入 `.git/config`。
+設定放在 `~/.config/braid/`（Windows 是 `%APPDATA%\braid`），內容是要還原的分頁、已儲存的 SSH 主機與自訂名稱、最近開啟的本機與遠端儲存庫、上次瀏覽的本機目錄、提交圖排序偏好與已綁定的帳號清單。刪除這個資料夾即可重置。Braid 不會儲存 SSH 密碼；GitHub 與 GitLab 權杖存放在系統鑰匙圈中，不會寫入 `.git/config`。
 
 ## 從原始碼編譯
 

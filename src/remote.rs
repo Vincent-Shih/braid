@@ -9,6 +9,7 @@ use crate::git::{self, Loc};
 
 static PASSWORDS: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(Default::default);
 static SAVED_HOSTS_CACHE: LazyLock<Mutex<Option<Vec<SavedHost>>>> = LazyLock::new(Default::default);
+static RECENT_REPOS_CACHE: LazyLock<Mutex<Option<Vec<Loc>>>> = LazyLock::new(Default::default);
 
 /// An SSH host remembered by Braid, with an optional user-chosen display name and last browsed folder.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -181,6 +182,41 @@ pub fn list_dir(host: &str, path: &str) -> Result<Listing, String> {
     Ok(Listing { path, is_repo, dirs })
 }
 
+/// List sub-directories of a local directory (skipping hidden dot-folders, matching SSH browsing).
+pub fn list_local_dir(path: &std::path::Path) -> Result<Listing, String> {
+    let raw = path.to_string_lossy();
+    let expanded = expand_tilde(&raw);
+    let resolved = if expanded.is_dir() {
+        #[cfg(windows)]
+        {
+            expanded
+        }
+        #[cfg(not(windows))]
+        {
+            std::fs::canonicalize(&expanded).unwrap_or(expanded)
+        }
+    } else {
+        return Err(format!("Cannot open {}", expanded.display()));
+    };
+    let rd = std::fs::read_dir(&resolved).map_err(|e| format!("Cannot open {}: {e}", resolved.display()))?;
+    let is_repo = resolved.join(".git").exists();
+    let mut dirs = Vec::new();
+    for entry in rd.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') {
+            continue;
+        }
+        let p = entry.path();
+        if !p.is_dir() {
+            continue;
+        }
+        let child_is_repo = p.join(".git").exists();
+        dirs.push(DirEntry { name, is_repo: child_is_repo });
+    }
+    dirs.sort_by_key(|d| d.name.to_lowercase());
+    Ok(Listing { path: resolved.to_string_lossy().into_owned(), is_repo, dirs })
+}
+
 /// Per-user settings folder (`~/.config/braid`, `%APPDATA%\\braid`).
 pub fn config_dir() -> Option<PathBuf> {
     let base = if cfg!(windows) {
@@ -218,6 +254,126 @@ pub fn push_recent(loc: &Loc) {
         let _ = std::fs::create_dir_all(dir);
     }
     let _ = std::fs::write(f, all.iter().map(|l| l.display() + "\n").collect::<String>());
+}
+
+fn recent_repos_file() -> Option<PathBuf> {
+    config_dir().map(|d| d.join("recent_repos"))
+}
+
+fn parse_recent_repos(text: &str) -> Vec<Loc> {
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let loc = Loc::parse(line);
+        if !out.contains(&loc) {
+            out.push(loc);
+        }
+    }
+    out
+}
+
+fn upsert_recent_repo(all: &mut Vec<Loc>, loc: &Loc) {
+    all.retain(|l| l != loc);
+    all.insert(0, loc.clone());
+    all.truncate(20);
+}
+
+fn load_recent_repos_from_disk() -> Vec<Loc> {
+    let Some(f) = recent_repos_file() else { return Vec::new() };
+    let mut list = match std::fs::read_to_string(&f) {
+        Ok(text) => parse_recent_repos(&text),
+        Err(_) => recent(),
+    };
+    list.retain(|l| l.is_remote() || l.path.exists());
+    list
+}
+
+fn write_recent_repos(all: &[Loc]) {
+    if let Some(f) = recent_repos_file() {
+        if let Some(dir) = f.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let _ = std::fs::write(f, all.iter().map(|l| l.display() + "\n").collect::<String>());
+    }
+    *RECENT_REPOS_CACHE.lock().unwrap() = Some(all.to_vec());
+}
+
+/// Recently opened repositories (local and remote), most recent first. Refreshes cache from disk.
+pub fn recent_repos() -> Vec<Loc> {
+    let list = load_recent_repos_from_disk();
+    *RECENT_REPOS_CACHE.lock().unwrap() = Some(list.clone());
+    list
+}
+
+/// Cached recent repositories for fast rendering without disk I/O per frame.
+pub fn cached_recent_repos() -> Vec<Loc> {
+    let mut guard = RECENT_REPOS_CACHE.lock().unwrap();
+    if guard.is_none() {
+        *guard = Some(load_recent_repos_from_disk());
+    }
+    guard.clone().unwrap_or_default()
+}
+
+/// Record a repository (local or remote) as recently opened.
+pub fn push_recent_repo(loc: &Loc) {
+    if loc.path.as_os_str().is_empty() {
+        return;
+    }
+    let mut all = load_recent_repos_from_disk();
+    upsert_recent_repo(&mut all, loc);
+    write_recent_repos(&all);
+    if loc.is_remote() {
+        push_recent(loc);
+    }
+}
+
+/// Remove a repository from the recent list.
+pub fn remove_recent_repo(loc: &Loc) {
+    let mut all = load_recent_repos_from_disk();
+    all.retain(|l| l != loc);
+    write_recent_repos(&all);
+    if loc.is_remote() {
+        if let Some(f) = recent_file() {
+            let mut rem = recent();
+            rem.retain(|l| l != loc);
+            let _ = std::fs::write(f, rem.iter().map(|l| l.display() + "\n").collect::<String>());
+        }
+    }
+}
+
+/// Format a local path with leading `~` when inside the home directory.
+pub fn compact_local_path(p: &std::path::Path) -> String {
+    if let Some(h) = home() {
+        if let Ok(rel) = p.strip_prefix(&h) {
+            if rel.as_os_str().is_empty() {
+                return "~".into();
+            }
+            return format!("~/{}", rel.display());
+        }
+    }
+    p.display().to_string()
+}
+
+/// Last local folder browsed or opened from (if it still exists), else home directory.
+pub fn local_browse_dir() -> PathBuf {
+    let saved = config_dir()
+        .and_then(|d| std::fs::read_to_string(d.join("local_dir")).ok())
+        .map(|s| PathBuf::from(s.trim()))
+        .filter(|p| p.is_dir());
+    saved.or_else(home).unwrap_or_else(|| PathBuf::from("/"))
+}
+
+pub fn save_local_browse_dir(dir: &std::path::Path) {
+    if !dir.is_dir() {
+        return;
+    }
+    if let Some(d) = config_dir() {
+        let _ = std::fs::create_dir_all(&d);
+        let _ = std::fs::write(d.join("local_dir"), dir.to_string_lossy().as_bytes());
+    }
 }
 
 fn ssh_hosts_file() -> Option<PathBuf> {
@@ -484,6 +640,45 @@ mod tests {
         );
         assert_eq!(remote_parent_dir("/a/b/c/"), "/a/b");
         assert_eq!(remote_parent_dir("/repo"), "/");
+    }
+
+    #[test]
+    fn recent_repos_parses_mixed_local_and_remote_and_moves_to_front() {
+        let raw = "\n/tmp/alpha\ndev@10.0.0.5:/srv/api\n/tmp/alpha\n";
+        let mut list = parse_recent_repos(raw);
+        assert_eq!(
+            list,
+            vec![Loc::local("/tmp/alpha"), Loc::parse("dev@10.0.0.5:/srv/api")]
+        );
+        upsert_recent_repo(&mut list, &Loc::parse("dev@10.0.0.5:/srv/api"));
+        assert_eq!(list[0], Loc::parse("dev@10.0.0.5:/srv/api"));
+        assert_eq!(list.len(), 2);
+
+        upsert_recent_repo(&mut list, &Loc::local("/tmp/beta"));
+        assert_eq!(list[0], Loc::local("/tmp/beta"));
+        assert_eq!(list.len(), 3);
+    }
+
+    #[test]
+    fn list_local_dir_detects_repos_skips_hidden_and_sorts() {
+        let base = std::env::temp_dir().join(format!("braid-local-list-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("Zeta/.git")).unwrap();
+        std::fs::create_dir_all(base.join("alpha")).unwrap();
+        std::fs::create_dir_all(base.join(".hidden/.git")).unwrap();
+        std::fs::write(base.join("file.txt"), "hi").unwrap();
+
+        let listing = list_local_dir(&base).unwrap();
+        assert!(!listing.is_repo);
+        assert_eq!(listing.dirs.len(), 2);
+        assert_eq!(listing.dirs[0].name, "alpha");
+        assert!(!listing.dirs[0].is_repo);
+        assert_eq!(listing.dirs[1].name, "Zeta");
+        assert!(listing.dirs[1].is_repo);
+
+        let repo_listing = list_local_dir(&base.join("Zeta")).unwrap();
+        assert!(repo_listing.is_repo);
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
 
