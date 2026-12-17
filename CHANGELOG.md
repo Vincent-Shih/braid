@@ -6,6 +6,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.6.4] - 2026-12-17
+
+### Added
+- **Multi-select local repositories**: the native **Open Repositories…** dialog (`Ctrl/⌘ + O`) now lets you select multiple local folders at once, and **Browse Local / SSH…** adds **This computer** so you can browse local folders with *git repo* badges, **Select all**, and cross-folder multi-select (and even mix local and SSH repositories) before opening them all in tabs.
+- **Recent repositories on New Tab**: every blank / new tab displays your recently opened local and SSH repositories (persisted in `~/.config/braid/recent_repos`), with one-click open, checkbox multi-select to open several at once, custom SSH host badges, and a quick `×` remove button.
+
+### Fixed
+- Toolbar `SSH` host badges now display the host's custom display name, matching tab badges and window titles.
+
 ## [0.6.3] - 2026-12-17
 
 ### Added
@@ -98,7 +107,8 @@ First public release.
 - Native menus, an Input Method Editor (IME) friendly text field, and a dark theme.
 - Prebuilt packages for macOS (universal), Linux (x86_64, arm64) and Windows (x86_64, arm64).
 
-[Unreleased]: https://github.com/Vincent-Shih/braid/compare/v0.6.3...HEAD
+[Unreleased]: https://github.com/Vincent-Shih/braid/compare/v0.6.4...HEAD
+[0.6.4]: https://github.com/Vincent-Shih/braid/compare/v0.6.3...v0.6.4
 [0.6.3]: https://github.com/Vincent-Shih/braid/compare/v0.6.2...v0.6.3
 [0.6.2]: https://github.com/Vincent-Shih/braid/compare/v0.6.1...v0.6.2
 [0.6.1]: https://github.com/Vincent-Shih/braid/compare/v0.6.0...v0.6.1
